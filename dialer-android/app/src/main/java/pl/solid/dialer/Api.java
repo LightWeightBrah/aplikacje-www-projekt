@@ -20,7 +20,9 @@ final class Api {
     static final class Result {
         final int status;
         final JSONObject json;
-        Result(int status, JSONObject json) { this.status = status; this.json = json; }
+        /** Co ile ms pytać znowu (nagłówek X-Poll-Ms od CRM: szybciej, gdy agent właśnie pracuje); 0 = brak. */
+        final long pollMs;
+        Result(int status, JSONObject json, long pollMs) { this.status = status; this.json = json; this.pollMs = pollMs; }
     }
 
     private Api() {}
@@ -76,6 +78,8 @@ final class Api {
             }
         }
         int status = con.getResponseCode();
+        long pollMs = 0;
+        try { pollMs = Long.parseLong(con.getHeaderField("X-Poll-Ms")); } catch (Exception ignored) { /* starszy CRM */ }
         InputStream in = status >= 400 ? con.getErrorStream() : con.getInputStream();
         JSONObject json = new JSONObject();
         if (in != null && status != 204) {
@@ -90,6 +94,6 @@ final class Api {
             }
         }
         con.disconnect();
-        return new Result(status, json);
+        return new Result(status, json, pollMs);
     }
 }

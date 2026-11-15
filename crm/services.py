@@ -57,6 +57,28 @@ MISSED_WINDOW = timedelta(minutes=5)
 # Po tych wynikach rozmowa się odbyła, więc licznik nieodebranych umówionych kontaktów wraca do zera
 # Statusy leadów z kontaktem obiecanym klientowi (tylko tu nieodebranie w terminie to „nieodebrany umówiony kontakt”)
 PROMISED_STATUSES = (Lead.Status.CALLBACK, Lead.Status.INTERESTED, Lead.Status.OFFER)
+# „Słabe” oddzwonienie: klient tylko rzucił „proszę zadzwonić później” i prawie nie rozmawialiśmy
+# (rozmowa krótsza niż WEAK_TALK_SECONDS, bez wysłanej oferty), a potem w umówionym terminie nie odebrał.
+# Taki klient nie wraca co 15 minut / co godzinę jak umówiony kontakt, tylko jak zwykła ponowna próba
+# (inny dzień, inna pora) i w kolejce stoi razem z „Nie odebrali”. CRM ocenia to sam po długości rozmowy;
+# bez czasu z telefonu (dzwonienie bez dialera) – po kwadraciku „Klient wie, że dzwonimy z ofertą T-Mobile”.
+WEAK_TALK_SECONDS = 120
+WEAK_CALLBACK = Q(status=Lead.Status.CALLBACK, callback_weak=True, missed_calls__gt=0)
+
+
+def is_weak_callback(lead):
+    return lead.status == Lead.Status.CALLBACK and lead.callback_weak and (lead.missed_calls or 0) > 0
+
+
+def _brief_callback(lead_id, knows_caller):
+    """Czy rozmowa, w której klient poprosił o oddzwonienie, była tylko krótkim „proszę zadzwonić później”."""
+    if Offer.objects.filter(lead_id=lead_id).exists():
+        return False   # klient ma już ofertę – to ważny kontakt
+    last = (Activity.objects.filter(lead_id=lead_id, outcome=Activity.Outcome.CALLBACK)
+            .order_by("-created_at").values_list("call_seconds", flat=True).first())
+    if last is not None:
+        return last < WEAK_TALK_SECONDS
+    return not knows_caller
 
 OUTCOMES_THAT_END_MISSES = (
     Activity.Outcome.CALLBACK,
@@ -264,7 +286,7 @@ def base_progress(user):
 UNDO_WINDOW_SECONDS = 30  # serwer jest łaskawszy niż pasek w kolejce (10 s), żeby opóźnienie sieci nie psuło cofania
 UNDO_FIELDS = (
     "owner_id", "status", "claimed_at", "next_contact_at", "next_contact_note",
-    "agreed_contact_at", "missed_calls", "attempts_count", "last_activity_at", "knows_caller",
+    "agreed_contact_at", "missed_calls", "attempts_count", "last_activity_at", "knows_caller", "callback_weak",
 )
 
 
@@ -369,7 +391,8 @@ def reopen_lead(lead, user, is_manager=False):
 def add_sale_items(activity, lines):
     """Zapisuje pozycje sprzedaży do rozmowy „Sprzedane”.
 
-    `lines` to lista krotek (produkt, ilość[, okres w miesiącach[, promocja]]). Nazwa, jednostka
+    `lines` to lista krotek (produkt, ilość[, okres w miesiącach[, promocja[, która promocja[, tańsze kolejne
+    numery]]]]). Nazwa, jednostka
     i cena są kopiowane z katalogu w chwili sprzedaży. Wartość pozycji: dla taryf pierwszy numer
     + kolejne po dopłacie (Product.monthly_total), dla zwykłych produktów ilość × cena.
     Prowizja = wartość miesięczna × mnożnik z ustawień ofert (dla umów z okresem).
@@ -384,7 +407,8 @@ def add_sale_items(activity, lines):
         option = int(line[4] or 0) if len(line) > 4 else 0
         choice = product.promo_choice(option, config.promo_label) if len(line) > 3 and line[3] else None
         promo = choice is not None
-        total = product.monthly_total(quantity, promo, option)
+        low = bool(line[5]) if len(line) > 5 else False
+        total = product.monthly_total(quantity, promo, option, low)
         commission = (total * config.multiplier(term)).quantize(Decimal("0.01")) if term else Decimal("0.00")
         items.append(SaleItem(
             activity=activity,
@@ -450,7 +474,7 @@ def register_activity(
         rules = get_rules()
         undo_state = _snapshot(lead.pk)
         before = Lead.objects.values(
-            "next_contact_at", "agreed_contact_at", "status", "owner_id", "missed_calls"
+            "next_contact_at", "agreed_contact_at", "status", "owner_id", "missed_calls", "knows_caller"
         ).get(pk=lead.pk)
         changes = {"last_activity_at": now}
         if outcome not in NON_CALL_OUTCOMES:
@@ -525,6 +549,13 @@ def register_activity(
         if new_status:
             changes["status"] = new_status
 
+        # „słabe” oddzwonienie ocenia CRM sam (krótka rozmowa, bez oferty); zwykła rozmowa zeruje znacznik
+        weak = missed and before["status"] == Lead.Status.CALLBACK and _brief_callback(lead.pk, before["knows_caller"])
+        if missed and before["status"] == Lead.Status.CALLBACK:
+            changes["callback_weak"] = weak
+        elif outcome in OUTCOMES_THAT_END_MISSES or outcome == Activity.Outcome.OFFER:
+            changes["callback_weak"] = False
+
         if new_status in CLOSED_STATUSES:
             changes["next_contact_at"] = None
             changes["next_contact_note"] = ""
@@ -532,6 +563,13 @@ def register_activity(
             changes["next_contact_at"] = next_contact_at
             if next_contact_note is not None:
                 changes["next_contact_note"] = next_contact_note
+        elif weak:
+            # „Słabe” oddzwonienie (prawie nie rozmawialiśmy): jak zwykła ponowna próba – inna pora,
+            # zwykle inny dzień – a nie co 15 minut / co godzinę jak umówiony kontakt
+            earlier = attempt_times(rules, list(Activity.objects.filter(
+                lead_id=lead.pk, outcome=Activity.Outcome.NO_ANSWER).values_list("created_at", "rescheduled_to")))
+            changes["next_contact_at"] = suggest_retry(rules, before["missed_calls"] + 1, now, earlier + [now],
+                                                       slot_rates=answer_rates_by_slot(rules, now))
         elif missed:
             # Brak nowego terminu od agenta: ponowna próba za chwilę, sprawa zostaje ta sama
             changes["next_contact_at"] = callback_retry_at(rules, before["missed_calls"], now)

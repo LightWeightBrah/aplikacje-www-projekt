@@ -51,6 +51,9 @@
             <label class="field">Każdy kolejny numer (zł)
                 <input id="prod-extra" class="select" inputmode="decimal" autocomplete="off" placeholder="np. 25,00 (0 = cena × ilość)">
             </label>
+            <label class="field">Tańszy numer do dobrania (zł, tylko do zdania w ofercie)
+                <input id="prod-extra-low" class="select" inputmode="decimal" autocomplete="off" placeholder="np. 15,00 (JUMP proFirma XS)">
+            </label>
         </div>
         <div class="field-row">
             <label class="field">Nazwa promocji (puste = z ustawień)
@@ -86,5 +89,5 @@
 </dialog>
 <div id="toast" class="toast" role="status" hidden></div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'crm/js/products.js' %}?v=148"></script>
+{% block scripts %}<script src="{% static 'crm/js/products.js' %}?v=151"></script>
 <script>CRM.initProducts();</script>{% endblock %}

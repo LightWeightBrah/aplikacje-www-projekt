@@ -35,6 +35,7 @@ from .models import (
 )
 from .services import (
     ACTIVE_STATUSES,
+    WEAK_CALLBACK,
     NoLeadsAvailable,
     OverdueCallbacks,
     claim_next_lead,
@@ -76,7 +77,8 @@ def segment_of(lead):
     if lead.status in SEGMENTS["offer"]:
         return "offer"
     if lead.status == Lead.Status.CALLBACK:
-        return "callback"
+        from .services import is_weak_callback
+        return "retry" if is_weak_callback(lead) else "callback"
     if lead.status == Lead.Status.NEW:
         return "retry" if lead.attempts_count else "new"
     return "closed"
@@ -88,8 +90,8 @@ def next_work(user):
     mine = Lead.objects.filter(owner=user)
     steps = (
         ("offer", mine.filter(status__in=SEGMENTS["offer"], next_contact_at__lte=now + DUE_SOON)),
-        ("callback", mine.filter(status=Lead.Status.CALLBACK, next_contact_at__lte=now + DUE_SOON)),
-        ("retry", mine.filter(status=Lead.Status.NEW, attempts_count__gt=0, next_contact_at__lte=now)),
+        ("callback", mine.filter(status=Lead.Status.CALLBACK, next_contact_at__lte=now + DUE_SOON).exclude(WEAK_CALLBACK)),
+        ("retry", mine.filter(Q(status=Lead.Status.NEW, attempts_count__gt=0) | WEAK_CALLBACK, next_contact_at__lte=now)),
         ("new", mine.filter(status=Lead.Status.NEW, attempts_count=0)),
     )
     for reason, queryset in steps:
@@ -149,8 +151,8 @@ def work_counts(user):
     counts = {}
     for key, queryset in (
         ("offer", mine.filter(status__in=SEGMENTS["offer"])),
-        ("callback", mine.filter(status=Lead.Status.CALLBACK)),
-        ("retry", mine.filter(status=Lead.Status.NEW, attempts_count__gt=0)),
+        ("callback", mine.filter(status=Lead.Status.CALLBACK).exclude(WEAK_CALLBACK)),
+        ("retry", mine.filter(Q(status=Lead.Status.NEW, attempts_count__gt=0) | WEAK_CALLBACK)),
         ("new", mine.filter(status=Lead.Status.NEW, attempts_count=0)),
     ):
         due_limit = now if key == "retry" else now + DUE_SOON
@@ -184,28 +186,76 @@ IDLE_MINUTES = 45   # od tylu minut bez pracy = poza pracą (odejmujemy); też: 
 LOGOUT_GRACE_MINUTES = 15   # wylogowanie najwyżej tyle po ostatniej pracy = koniec pracy (np. dopisał notatki)
 
 
-def touch_workday(user, work=False):
+def touch_workday(user, work=False, since=None, only_started=False):
     """Zapisuje ruch agenta w CRM.
 
     work=False – sama obecność (logowanie, otwarcie „Dzwonienia”): nie zaczyna dnia pracy.
-    work=True – prawdziwa praca („Następny klient”, telefon, zapis rozmowy): pierwsza = początek pracy,
-    każda kolejna = ostatnia praca. Przerwa = co najmniej BREAK_MINUTES między dwiema pracami.
-    Samo odświeżanie liczników w tle nie jest żadnym ruchem. Ruch po wylogowaniu znów otwiera dzień.
+    work=True – prawdziwa praca („Następny klient”, telefon, zapis rozmowy, pisanie i klikanie w CRM):
+    pierwsza = początek pracy, każda kolejna = ostatnia praca. Przerwa = co najmniej BREAK_MINUTES między
+    dwiema pracami. `since` = praca trwała już od tej chwili (np. rozmowa przez telefon: od wybrania numeru
+    do końca rozmowy to praca, a nie przerwa). `only_started` – ruch w CRM (klikanie, pisanie) przedłuża
+    dzień pracy, ale go nie zaczyna. Samo odświeżanie liczników w tle nie jest ruchem.
+    Ruch po wylogowaniu znów otwiera dzień.
     """
     from .models import WorkDay
 
     now = timezone.now()
     day = timezone.localdate()
     wd, _ = WorkDay.objects.get_or_create(user=user, date=day, defaults={"first_seen": now, "last_seen": now})
+    if work and only_started and not wd.first_work:
+        work = False
     fields = ["last_seen", "ended_at"]
     wd.last_seen, wd.ended_at = max(now, wd.last_seen), None
     if work:
-        if wd.last_work and now - wd.last_work >= timedelta(minutes=BREAK_MINUTES):
-            wd.breaks = list(wd.breaks or []) + [[wd.last_work.isoformat(), now.isoformat()]]
-        wd.first_work = wd.first_work or now
+        began = min(since, now) if since else now
+        if timezone.localtime(began).date() != day:   # rozmowa sprzed północy – dzień zaczyna się od teraz
+            began = now
+        if wd.last_work and began - wd.last_work >= timedelta(minutes=BREAK_MINUTES):
+            wd.breaks = list(wd.breaks or []) + [[wd.last_work.isoformat(), began.isoformat()]]
+        wd.first_work = min(t for t in (wd.first_work, began) if t)
         wd.last_work = max(now, wd.last_work or now)
         fields += ["first_work", "last_work", "breaks"]
     wd.save(update_fields=fields)
+
+
+def _busy_intervals(user, start, end):
+    """Kiedy agent rozmawiał przez telefon albo do kogoś dzwonił (od wybrania numeru do końca połączenia)."""
+    now = timezone.now()
+    out = []
+    calls = (CallRequest.objects.filter(user=user, started_at__lt=end)
+             .filter(Q(ended_at__gt=start) | Q(ended_at__isnull=True, state=CallRequest.State.DIALING))
+             .filter(Q(from_phone=False) | Q(answered=True))
+             .values_list("started_at", "ended_at"))
+    for began, ended in calls:
+        if began is None:
+            continue
+        ended = ended or min(now, began + timedelta(hours=4))
+        out.append((max(began, start), min(ended, end)))
+    return sorted(i for i in out if i[1] > i[0])
+
+
+def _without_calls(user, breaks):
+    """Przerwy bez czasu rozmów: długa rozmowa (np. 20 min) to praca, a nie przerwa.
+
+    Z każdej zapisanej przerwy wycinamy czas połączeń; zostają kawałki od BREAK_MINUTES wzwyż.
+    Działa też wstecz – na przerwach zapisanych, zanim telefon zgłaszał rozmowy jako pracę."""
+    out = []
+    for a, b in breaks:
+        start, end = datetime.fromisoformat(a), datetime.fromisoformat(b)
+        piece = start
+        for busy_from, busy_to in _busy_intervals(user, start, end):
+            if busy_from > piece and busy_from - piece >= timedelta(minutes=BREAK_MINUTES):
+                out.append([piece.isoformat(), busy_from.isoformat()])
+            piece = max(piece, busy_to)
+        if end > piece and end - piece >= timedelta(minutes=BREAK_MINUTES):
+            out.append([piece.isoformat(), end.isoformat()])
+    return out
+
+
+def on_call(user):
+    """Telefon agenta właśnie dzwoni albo trwa rozmowa (to nie przerwa)."""
+    return CallRequest.objects.filter(user=user, state=CallRequest.State.DIALING,
+                                      started_at__gte=timezone.now() - timedelta(hours=4)).exists()
 
 
 def end_workday(user):
@@ -267,7 +317,7 @@ def day_minutes(user, day):
     from .models import WorkDay
 
     wd = WorkDay.objects.filter(user=user, date=day).first()
-    breaks = list(wd.breaks or []) if wd else []
+    breaks = _without_calls(user, list(wd.breaks or [])) if wd else []
     # Krótka przerwa (15–45 min: kawa, toaleta, dłuższa notatka) liczy się do pracy – tylko ją pokazujemy.
     # Długa (od IDLE_MINUTES, np. 3 h w mieście) to czas POZA pracą: odejmujemy go, więc dzień
     # 3 h pracy + 3 h wyjścia + 3 h pracy = 6 h pracy i cel za 6 h. Działa tak samo przy kilku wyjściach.
@@ -295,7 +345,7 @@ def day_minutes(user, day):
     if began and not live:
         last_work = max(t for t in (last_work, ended) if t)
     if began and not finished and day == timezone.localdate() and last_work and now - last_work >= timedelta(minutes=BREAK_MINUTES):
-        on_break_since = last_work.isoformat()
+        on_break_since = None if on_call(user) else last_work.isoformat()
     return {
         "date": day.isoformat(), "minutes": minutes,
         "worked_minutes": worked, "hours": round(worked / 60, 2),
@@ -439,11 +489,12 @@ def _money(value):
     return f"{value:,.2f}".replace(",", " ").replace(".", ",") + " zł"
 
 
-def offer_numbers(product, quantity, term, promo, config=None, option=0):
-    """(zobowiązanie miesięczne, prowizja) dla wybranej taryfy (option = która promocja z listy)."""
+def offer_numbers(product, quantity, term, promo, config=None, option=0, low=False):
+    """(zobowiązanie miesięczne, prowizja) dla wybranej taryfy (option = która promocja z listy,
+    low = tańsza cena kolejnych numerów, np. 15 zł zamiast 25 zł)."""
     config = config or OfferConfig.get()
     promo = bool(promo) and product.promo_choice(option) is not None
-    monthly = product.monthly_total(quantity, promo, option)
+    monthly = product.monthly_total(quantity, promo, option, low)
     return monthly, (monthly * config.multiplier(term)).quantize(Decimal("0.01"))
 
 
@@ -460,20 +511,22 @@ def promo_terms(config, product, option=0):
 
 
 def line_numbers(config, line):
-    """Wyliczenie jednej pozycji oferty: line = {"product", "quantity", "term", "promo", "option"}."""
+    """Wyliczenie jednej pozycji oferty: line = {"product", "quantity", "term", "promo", "option", "low"}."""
     product, quantity, term = line["product"], max(int(line.get("quantity") or 1), 1), int(line["term"])
     option = int(line.get("option") or 0)
-    promo = bool(line.get("promo")) and product.promo_choice(option) is not None   # TV nie ma promocji
-    monthly, commission = offer_numbers(product, quantity, term, promo, config, option)
+    low = bool(line.get("low")) and quantity > 1 and product.extra_price_low is not None and bool(product.extra_price)
+    promo = bool(line.get("promo")) and product.promo_choice(option) is not None   # TV S nie ma promocji
+    monthly, commission = offer_numbers(product, quantity, term, promo, config, option, low)
     label, months, first, average = "", 0, None, None
     if promo:
-        label, months, month_price = promo_terms(config, product, option)
+        label, months, _month_price = promo_terms(config, product, option)
         if 0 < months < term:
-            first = (month_price * quantity).quantize(Decimal("0.01"))
+            # komórkowe: w promocji gratis jest tylko numer główny, kolejne numery płacą od początku
+            first = product.promo_months_total(quantity, option, low).quantize(Decimal("0.01"))
             average = ((first * months + monthly * (term - months)) / term).quantize(Decimal("0.01"))
     return {"product": product, "quantity": quantity, "term": term, "promo": promo, "option": option if promo else 0,
             "label": label, "months": months, "first": first, "monthly": monthly, "commission": commission,
-            "average": average}
+            "average": average, "low": low, "extra": product.extra_for(low)}
 
 
 def _per_number(product):
@@ -517,14 +570,19 @@ def _line_text(n):
              f"Liczba numerów: {quantity}" if per_number else f"Ilość: {quantity}",
              f"Okres umowy: {term} miesięcy"]
     if n["promo"] and n["label"]:
-        lines.append(f"Promocja: {n['label']}")
-    if per_number:
+        lines.append(f"Promocja: {_promo_text(n)}")
+    if per_number and n["first"] is not None:   # promocja: najpierw miesiące promocji, potem cena po niej
+        lines.append(f"Opłata miesięczna przez pierwsze {n['months']} miesięcy: {_money(n['first'])} netto")
+        lines.append(f"Całkowite zobowiązanie miesięczne za {_numbers_word(quantity)} (od {n['months'] + 1}. miesiąca): "
+                     f"{_money(n['monthly'])} netto")
+    elif per_number:
         lines.append(f"Całkowite zobowiązanie miesięczne za {_numbers_word(quantity)}: {_money(n['monthly'])} netto")
-        if quantity > 1:
-            lines.append(f"Cena za jeden numer: {_money(n['monthly'] / quantity)} netto")
     else:
         lines.append(f"Opłata miesięczna: {_money(n['monthly'])} netto")
-    if n["first"]:   # promocja z opłatą (np. światłowód 12 miesięcy po 50 zł)
+    if per_number and quantity > 1:
+        lines += [f"Pierwszy numer: {_money(_first_number(n))} netto{_first_gratis(n)}",
+                  f"Każdy kolejny numer ({_extra_range(quantity)}): {_money(n['extra'])} netto"]
+    if not per_number and n["first"] is not None:   # np. światłowód 12 miesięcy po 10 zł
         lines.append(f"Przez pierwsze {n['months']} miesięcy: {_money(n['first'])} netto miesięcznie, "
                      f"od {n['months'] + 1}. miesiąca: {_money(n['monthly'])} netto")
     if n["average"] is not None:
@@ -532,7 +590,42 @@ def _line_text(n):
     features = [f.strip() for f in product.features.splitlines() if f.strip()]
     if features:
         lines += ["", "W ofercie:"] + [f"• {f}" for f in features]
+    if per_number and _more_numbers(product):
+        lines += ["", _more_numbers(product)]
     return lines
+
+
+def _promo_text(n):
+    """„6 miesięcy gratis” + dopisek, że przy kilku numerach gratis jest tylko numer główny (jak we wzorniku 11.6)."""
+    if _per_number(n["product"]) and n["quantity"] > 1 and n["first"] is not None:
+        return f"{n['label']} – dotyczy numeru głównego (pierwszego), pozostałe numery płatne od początku"
+    return n["label"]
+
+
+def _first_number(n):
+    return n["monthly"] - (n["quantity"] - 1) * n["extra"]
+
+
+def _first_gratis(n):
+    if n["first"] is None:
+        return ""
+    choice = n["product"].promo_choice(n["option"])
+    if choice and not choice["month_price"]:
+        return f" (przez pierwsze {n['months']} miesięcy gratis)"
+    return f" (przez pierwsze {n['months']} miesięcy {_money(choice['month_price'])} netto)" if choice else ""
+
+
+def _extra_range(quantity):
+    return "2." if quantity == 2 else "2. i 3." if quantity == 3 else f"2.–{quantity}."
+
+
+def _more_numbers(product):
+    """„Każdy kolejny numer można dobrać w dalszym czasie za 15/25 zł netto miesięcznie.”"""
+    prices = sorted({p for p in (product.extra_price_low, product.extra_price) if p})
+    if not prices:
+        return ""
+    words = "/".join(f"{p:.2f}".replace(".00", "").replace(".", ",") for p in prices)
+    return f"Każdy kolejny numer można dobrać w dalszym czasie za {words} zł netto miesięcznie."
 
 
 def build_offer(config, lead, agent, lines, client_email):
@@ -577,15 +670,21 @@ def _line_html(n):
         f"Oferta: {escape(product.name)}</div>",
         f"<p {p}><strong>Okres trwania umowy:</strong> {_term_words(term)}</p>",
     ]
+    per_number = _per_number(product)
     if n["promo"] and n["label"]:
-        parts.append(f'<p style="margin:0 0 12px;font-weight:800;color:{OFFER_MAGENTA}">Promocja: {escape(n["label"])}</p>')
-    if _per_number(product):
+        parts.append(f'<p style="margin:0 0 12px;font-weight:800;color:{OFFER_MAGENTA}">Promocja: {escape(_promo_text(n))}</p>')
+    if per_number and n["first"] is not None:
+        parts.append(f"<p {bold}>Opłata miesięczna przez pierwsze {n['months']} miesięcy: {_money(n['first'])} netto</p>")
+        parts.append(f"<p {bold}>Całkowite zobowiązanie miesięczne za {_numbers_word(quantity)} (od {n['months'] + 1}. miesiąca): "
+                     f"{_money(n['monthly'])} netto</p>")
+    elif per_number:
         parts.append(f"<p {bold}>Całkowite zobowiązanie miesięczne za {_numbers_word(quantity)}: {_money(n['monthly'])} netto</p>")
-        if quantity > 1:
-            parts.append(f"<p {bold}>Cena za jeden numer: {_money(n['monthly'] / quantity)} netto</p>")
     else:
         parts.append(f"<p {bold}>Opłata miesięczna{f' za {quantity} szt.' if quantity > 1 else ''}: {_money(n['monthly'])} netto</p>")
-    if n["first"]:
+    if per_number and quantity > 1:
+        parts.append(f'<p style="margin:0 0 4px;font-weight:700">Pierwszy numer: {_money(_first_number(n))} netto{_first_gratis(n)}</p>'
+                     f"<p {bold}>Każdy kolejny numer ({_extra_range(quantity)}): {_money(n['extra'])} netto</p>")
+    if not per_number and n["first"] is not None:
         parts.append(f"<p {bold}>Przez pierwsze {n['months']} miesięcy: {_money(n['first'])} netto miesięcznie, "
                      f"od {n['months'] + 1}. miesiąca: {_money(n['monthly'])} netto</p>")
     if n["average"] is not None:
@@ -599,6 +698,8 @@ def _line_html(n):
         items.append(f'<li style="margin:5px 0">{text}</li>')
     if items:
         parts.append(f'<ul style="margin:8px 0 18px;padding-left:22px">{"".join(items)}</ul>')
+    if per_number and _more_numbers(product):
+        parts.append(f"<p {p}>{escape(_more_numbers(product))}</p>")
     return parts
 
 
@@ -692,7 +793,7 @@ def create_offer(lead, agent, lines, client_email, next_contact_at, next_contact
     letter = offer_letter_html(config, lines)
     stored = [{"product": n["product"].pk, "product_name": n["product"].name, "quantity": n["quantity"],
                "term_months": n["term"], "promo": n["promo"], "option": n["option"], "promo_label": n["label"],
-               "monthly": str(n["monthly"])} for n in numbers]
+               "low": n["low"], "monthly": str(n["monthly"])} for n in numbers]
     default_note = " + ".join(f"{n['product'].name} ×{n['quantity']}, {n['term']} mies." for n in numbers)
     with transaction.atomic():
         if client_email and client_email != lead.email:
@@ -701,6 +802,8 @@ def create_offer(lead, agent, lines, client_email, next_contact_at, next_contact
             lead, agent, Activity.Outcome.OFFER, note or f"Oferta {default_note}",
             next_contact_at=next_contact_at, next_contact_note=next_contact_note,
         )
+        from .phone import end_ring
+        end_ring(agent, lead)   # karta „Rozmowa z klientem” tego klienta znika
         offer = Offer.objects.create(
             lead=lead, agent=agent, activity=activity, product=first["product"],
             product_name=title if len(numbers) > 1 else first["product"].name,
@@ -729,7 +832,7 @@ def create_offer(lead, agent, lines, client_email, next_contact_at, next_contact
 
 PAIRING_MINUTES = 10
 DEVICE_ONLINE_SECONDS = 40
-LATEST_DIALER = "1.4"   # wersja w downloads/solid-dialer.apk (dialer-android/app/build.gradle)
+LATEST_DIALER = "1.7"   # wersja w downloads/solid-dialer.apk (dialer-android/app/build.gradle)
 CALL_PICKUP_SECONDS = 120
 
 
@@ -769,7 +872,9 @@ def request_hangup(user):
 
 def request_call(user, phone, lead=None):
     """CRM prosi telefon o wybranie numeru (poprzednie niewybrane prośby są anulowane)."""
+    from .phone import end_ring
     CallRequest.objects.filter(user=user, state=CallRequest.State.PENDING).update(state=CallRequest.State.CANCELLED)
+    end_ring(user)   # agent dzwoni sam – rozmowa przychodząca się skończyła
     return CallRequest.objects.create(user=user, lead=lead, phone=phone)
 
 
@@ -808,6 +913,8 @@ def finish_call(device, call_id, answered, duration_seconds):
     call.ended_at = timezone.now()
     call.save(update_fields=["state", "answered", "duration_seconds", "ended_at"])
     DialerDevice.objects.filter(pk=device.pk).update(last_seen=call.ended_at)
+    # od wybrania numeru do końca rozmowy agent pracował (długa rozmowa to nie przerwa)
+    touch_workday(device.user, work=True, since=call.started_at or call.created_at)
     # wynik rozmowy zapisany już wcześniej (agent był szybszy niż telefon) dostaje czas od razu
     act = Activity.objects.filter(
         lead_id=call.lead_id, agent=device.user, call_seconds__isnull=True, created_at__gte=call.created_at

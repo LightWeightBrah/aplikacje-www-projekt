@@ -348,6 +348,68 @@ const CRM = (() => {
     if (el) { el.tabIndex = -1; el.focus({ preventScroll: true }); }
   }, true);
 
+  /* Praca w CRM (klikanie, pisanie, przewijanie) to nie przerwa: najwyżej co 2 minuty mówimy serwerowi,
+     że agent coś robi. Dnia pracy to nie zaczyna (zaczyna go „Następny klient”, telefon albo zapis rozmowy),
+     a sama otwarta karta bez ruchu nic nie wysyła. Wspólny znacznik dla wszystkich kart CRM w przeglądarce. */
+  function watchActivity() {
+    const EVERY = 120000, KEY = "crm_active_sent";
+    const ping = () => {
+      if (document.hidden || document.prerendering) return;
+      let last = 0;
+      try { last = Number(localStorage.getItem(KEY)) || 0; } catch { /* brak dostępu */ }
+      const now = Date.now();
+      if (now - last < EVERY) return;
+      try { localStorage.setItem(KEY, String(now)); } catch { /* brak dostępu */ }
+      api("/api/work/active/", { method: "POST" }).catch(() => {});
+    };
+    ["pointerdown", "keydown", "wheel", "input"].forEach((e) => document.addEventListener(e, ping, { passive: true, capture: true }));
+    watchComputer();
+  }
+
+  /* Praca w innym programie (poczta, Excel, inna karta) to nie przerwa: Chrome umie powiedzieć, czy ktoś używa
+     komputera (mysz / klawiatura w CAŁYM systemie) i czy ekran jest zablokowany – „Wykrywanie bezczynności”.
+     Przerwa liczy się dopiero, gdy nikt nie rusza komputerem (odszedłeś od biurka) albo ekran jest zablokowany.
+     Zgoda: Chrome pyta raz („…chce wiedzieć, kiedy aktywnie używasz tego urządzenia”), przy pierwszym kliknięciu w CRM. */
+  function watchComputer() {
+    if (!("IdleDetector" in window)) return;
+    const EVERY = 120000, KEY = "crm_active_sent", ASKED = "crm_idle_asked";
+    let detector = null;
+    const busy = () => detector && detector.userState === "active" && detector.screenState === "unlocked";
+    const ping = () => {
+      if (!busy() || document.prerendering) return;
+      let last = 0;
+      try { last = Number(localStorage.getItem(KEY)) || 0; } catch { /* brak dostępu */ }
+      if (Date.now() - last < EVERY) return;
+      try { localStorage.setItem(KEY, String(Date.now())); } catch { /* brak dostępu */ }
+      api("/api/work/active/", { method: "POST" }).catch(() => {});
+    };
+    async function start() {
+      if (detector) return;
+      try {
+        const d = new IdleDetector();
+        d.addEventListener("change", ping);
+        await d.start({ threshold: 60000 });   // minuta bez ruchu myszy i klawiatury = nikt nie pracuje
+        detector = d;
+        setInterval(ping, 60000);              // karta w tle: Chrome i tak budzi ją co minutę
+        ping();
+      } catch { /* brak zgody albo przeglądarka nie pozwala */ }
+    }
+    (async () => {
+      let state = "prompt";
+      try { state = (await navigator.permissions.query({ name: "idle-detection" })).state; } catch { /* stara przeglądarka */ }
+      if (state === "granted") { start(); return; }
+      if (state === "denied") return;
+      let asked = false;
+      try { asked = localStorage.getItem(ASKED) === "1"; } catch { /* brak dostępu */ }
+      if (asked) return;
+      // pytanie o zgodę musi wyjść z kliknięcia – pytamy raz, przy pierwszym kliknięciu
+      document.addEventListener("pointerdown", async () => {
+        try { localStorage.setItem(ASKED, "1"); } catch { /* brak dostępu */ }
+        try { if (await IdleDetector.requestPermission() === "granted") start(); } catch { /* odmowa */ }
+      }, { once: true, capture: true });
+    })();
+  }
+
   function initShell() {
     const user = currentUser();
     if (!store.get("crm_access") || !user) { location.href = LOGIN_URL; return; }
@@ -358,6 +420,7 @@ const CRM = (() => {
     initUserMenu(user);
     initNavMore();
     initDialerDialog();
+    watchActivity();
     paintAvatars(user);
     initAvatar(user);
     const password = initPassword(user);

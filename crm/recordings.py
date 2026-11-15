@@ -5,7 +5,8 @@ nic nie nagrywają, a reszta CRM działa jak zawsze.
 
 Dysk Google: manager raz łączy konto (OAuth, zakres drive.file – CRM widzi wyłącznie pliki,
 które sam utworzył). Pliki trafiają do folderu „Solid CRM – nagrania”, w podfoldery agentów
-(„Jan Kowalski (agent1)”), a w nich miesięcy (2026-11).
+(„Jan Kowalski (agent1)”), w nich miesięcy (2026-11), a w miesiącu – dni (2026-11-13).
+Przed wgraniem wyrównujemy głośność (klient i agent podobnie głośno – crm/audio_level.py).
 Do Google mówimy zwykłym HTTP (urllib), bez dodatkowych bibliotek.
 """
 
@@ -249,14 +250,19 @@ def agent_folder_name(user):
 
 
 def _target_folder(config, root, agent, when):
-    """Solid CRM – nagrania / Jan Kowalski (agent1) / 2026-11"""
+    """Solid CRM – nagrania / Jan Kowalski (agent1) / 2026-11 / 2026-11-13"""
     folder = _child_folder(config, root, agent_folder_name(agent)) if agent else root
-    return _child_folder(config, folder, timezone.localtime(when).strftime("%Y-%m"))
+    local = timezone.localtime(when)
+    month = _child_folder(config, folder, local.strftime("%Y-%m"))
+    return _child_folder(config, month, local.strftime("%Y-%m-%d"))
 
 
-def _upload(config, name, data, content_type, parent):
+LEVELED = {"solidLeveled": "1"}   # znacznik na Dysku: głośność już wyrównana (nie robimy tego drugi raz)
+
+
+def _upload(config, name, data, content_type, parent, leveled=False):
     boundary = "solidcrm" + uuid.uuid4().hex
-    meta = json.dumps({"name": name, "parents": [parent]}).encode()
+    meta = json.dumps({"name": name, "parents": [parent], **({"appProperties": LEVELED} if leveled else {})}).encode()
     body = (
         f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode() + meta
         + f"\r\n--{boundary}\r\nContent-Type: {content_type}\r\n\r\n".encode() + data
@@ -268,12 +274,12 @@ def _upload(config, name, data, content_type, parent):
     return _json(resp).get("id"), status
 
 
-def upload_file(config, name, data, content_type, when, agent=None):
-    """Wgrywa plik do folderu agenta i miesiąca; gdy ktoś usunął folder z Dysku – zakłada go na nowo."""
+def upload_file(config, name, data, content_type, when, agent=None, leveled=False):
+    """Wgrywa plik do folderu agenta, miesiąca i dnia; gdy ktoś usunął folder z Dysku – zakłada go na nowo."""
     for attempt in range(2):
         root = _root_folder(config)
         target = _target_folder(config, root, agent, when)
-        file_id, status = _upload(config, name, data, content_type, target)
+        file_id, status = _upload(config, name, data, content_type, target, leveled)
         if file_id:
             return file_id
         if status == 404 and attempt == 0:   # folder zniknął: zapominamy zapamiętane foldery i próbujemy jeszcze raz
@@ -333,8 +339,13 @@ def save_recording(device, call_id, data, content_type, duration_seconds=None):
     content_type = content_type if content_type in ("audio/ogg", "audio/mp4", "audio/aac", "audio/mpeg") else "audio/ogg"
     ext = {"audio/ogg": "ogg", "audio/mp4": "m4a", "audio/aac": "aac", "audio/mpeg": "mp3"}[content_type]
     started = call.started_at or call.created_at
+    # klient i agent podobnie głośno (telefon nagrywa klienta z głośniczka – dużo ciszej)
+    from .audio_level import level_recording
+    leveled, content_type = level_recording(data, content_type)
+    was_leveled = leveled is not data
+    data = leveled
     try:
-        file_id = upload_file(config, file_name(call, started, ext), data, content_type, started, call.user)
+        file_id = upload_file(config, file_name(call, started, ext), data, content_type, started, call.user, was_leveled)
     except DriveError as e:
         return None, (502, str(e))
     seconds = duration_seconds if duration_seconds is not None else call.duration_seconds

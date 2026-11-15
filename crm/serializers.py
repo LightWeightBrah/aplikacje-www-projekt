@@ -64,6 +64,8 @@ class SaleLineSerializer(serializers.Serializer):
     term_months = serializers.ChoiceField(choices=(24, 36), required=False, allow_null=True)
     promo = serializers.BooleanField(required=False, default=False)
     option = serializers.IntegerField(required=False, default=0, min_value=0, max_value=20)
+    # tańsza cena kolejnych numerów (np. 15 zł zamiast 25 zł) – tylko taryfy, które ją mają
+    low = serializers.BooleanField(required=False, default=False)
 
 
 class CompanySerializer(serializers.ModelSerializer):
@@ -186,17 +188,22 @@ class ActivitySerializer(serializers.ModelSerializer):
                     f"Produkt „{product.name}” jest wyłączony ze sprzedaży."
                 )
             promo = bool(line.get("promo"))
-            key = (product.pk, line.get("term_months"), promo, int(line.get("option") or 0) if promo else 0)
+            key = (product.pk, line.get("term_months"), promo, int(line.get("option") or 0) if promo else 0,
+                   bool(line.get("low")))
             prev = merged.get(key, (product, 0))[1]
             merged[key] = (product, prev + line["quantity"])
-        for (_pk, term, promo, option), (product, quantity) in merged.items():
+        from .tariffs import sport_problem
+        problem = sport_problem([product for product, _q in merged.values()])
+        if problem:
+            raise serializers.ValidationError(problem)
+        for (_pk, term, promo, option, _low), (product, quantity) in merged.items():
             if quantity > MAX_SALE_QUANTITY:
                 raise serializers.ValidationError(
                     f"Ilość produktu „{product.name}” nie może przekraczać {MAX_SALE_QUANTITY}."
                 )
         return [
-            {"product": product, "quantity": quantity, "term_months": term, "promo": promo, "option": option}
-            for (_pk, term, promo, option), (product, quantity) in merged.items()
+            {"product": product, "quantity": quantity, "term_months": term, "promo": promo, "option": option, "low": low}
+            for (_pk, term, promo, option, low), (product, quantity) in merged.items()
         ]
 
     def validate_next_contact_at(self, value):

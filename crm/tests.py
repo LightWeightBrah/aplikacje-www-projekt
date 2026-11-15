@@ -1467,7 +1467,7 @@ class LeaderboardTests(CrmTestBase):
         self.assertEqual(response.data["created"][:4], ["S", "M100", "L", "VIP"])
         self.assertIn("Światłowód VIP – dom", response.data["created"])
         fiber = Product.objects.get(name="Światłowód M – blok")
-        self.assertEqual((fiber.price, fiber.promo_price, fiber.extra_price), (Decimal("45"), Decimal("45"), Decimal("0")))
+        self.assertEqual((fiber.price, fiber.promo_price, fiber.extra_price), (Decimal("55"), Decimal("55"), Decimal("0")))
         # jedyna promocja na światłowód (potwierdzone 09.11.2026): 12 mies. po 10 zł, potem cena standardowa
         self.assertEqual((fiber.promo_label, fiber.promo_months, fiber.promo_month_price, fiber.promos),
                          ("12 miesięcy za 10 zł", 12, Decimal("10"), []))

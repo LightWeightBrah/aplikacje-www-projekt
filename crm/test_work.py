@@ -240,7 +240,7 @@ class OfferHtmlTests(OfferTests):
         self.assertIn("Adres klienta:", html)              # ramka z danymi dla osoby wysyłającej
         self.assertNotIn("Proszę o wysłanie", html)         # bez formułek – same dane
         self.assertIn("Oferta: M", html)
-        self.assertIn("za 3 numery: 135,00 zł netto", html)
+        self.assertIn("za 3 numery (od 7. miesiąca): 135,00 zł netto", html)
         self.assertIn(">Roaming UE 23 GB</li>", html)   # punkty taryfy jako lista
         name, content, _ = message.attachments[0]
         self.assertTrue(name.startswith("oferta-") and name.endswith(".html"))
@@ -452,6 +452,58 @@ class WorkDayTests(CrmTestBase):
         self.assertFalse(row["working_now"])
         from datetime import datetime
         self.assertEqual(datetime.fromisoformat(row["on_break_since"]), _at(9))
+
+
+class BreaksWhileWorkingTests(WorkDayTests):
+    """Długa rozmowa przez telefon i praca w CRM (pisanie, klikanie) to nie przerwa."""
+
+    def _call(self, user, frm, to, answered=True):
+        from .models import DialerDevice
+        device = DialerDevice.objects.create(user=user, name="Telefon", token="t" * 64)
+        call = CallRequest.objects.create(user=user, phone="555111222", state=CallRequest.State.DIALING, started_at=frm)
+        from unittest import mock
+        with mock.patch("django.utils.timezone.now", return_value=to):
+            from .work import finish_call
+            finish_call(device, call.pk, answered, int((to - frm).total_seconds()))
+        return call
+
+    def test_long_call_is_not_a_break(self):
+        self._post(self.agent1, "/api/work/next/", _at(9))
+        self._call(self.agent1, _at(9, 1), _at(9, 25))         # 24 min rozmowy
+        self._post(self.agent1, "/api/work/next/", _at(9, 26))
+        row = self._row(self.agent1, _at(9, 30))
+        self.assertEqual(row["breaks"], [])
+        self.assertEqual(row["break_minutes"], 0)
+
+    def test_old_break_with_a_call_inside_is_cut(self):
+        from .models import WorkDay
+        self._post(self.agent1, "/api/work/next/", _at(10))
+        # przerwa zapisana jeszcze przed poprawką: 10:00–10:40, a w środku rozmowa 10:05–10:30
+        WorkDay.objects.filter(user=self.agent1).update(breaks=[[_at(10).isoformat(), _at(10, 40).isoformat()]],
+                                                        last_work=_at(10, 40))
+        CallRequest.objects.create(user=self.agent1, phone="555111222", state=CallRequest.State.DONE, answered=True,
+                                   started_at=_at(10, 5), ended_at=_at(10, 30))
+        row = self._row(self.agent1, _at(10, 45))
+        self.assertEqual(row["breaks"], [])                      # 5 min + 10 min – za krótkie na przerwę
+        WorkDay.objects.filter(user=self.agent1).update(breaks=[[_at(10).isoformat(), _at(11).isoformat()]])
+        row = self._row(self.agent1, _at(11, 5))
+        self.assertEqual(row["break_minutes"], 30)              # 10:30–11:00 zostaje
+
+    def test_typing_in_crm_keeps_the_day_going(self):
+        self._post(self.agent1, "/api/work/next/", _at(9))
+        for minute in (10, 20, 30):                              # pisze notatki, czyta kartę
+            self.assertEqual(self._post(self.agent1, "/api/work/active/", _at(9, minute)).status_code, 204)
+        self._post(self.agent1, "/api/work/next/", _at(9, 35))
+        self.assertEqual(self._row(self.agent1, _at(9, 40))["breaks"], [])
+
+    def test_activity_alone_does_not_start_the_day(self):
+        self._post(self.agent1, "/api/work/active/", _at(8))
+        self.assertIsNone(self._row(self.agent1, _at(8, 30))["started_at"])
+
+    def test_no_break_shown_during_a_call(self):
+        self._post(self.agent1, "/api/work/next/", _at(9))
+        CallRequest.objects.create(user=self.agent1, phone="555111222", state=CallRequest.State.DIALING, started_at=_at(9, 1))
+        self.assertIsNone(self._row(self.agent1, _at(9, 30))["on_break_since"])
 
 
 class IdleWorkDayTests(CrmTestBase):

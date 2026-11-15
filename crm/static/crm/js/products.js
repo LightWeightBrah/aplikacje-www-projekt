@@ -65,7 +65,7 @@ CRM.initProducts = function initProducts() {
         <td><strong>${esc(p.name)}</strong>${p.description ? `<small class="muted block">${esc(p.description)}</small>` : ""}</td>
         <td class="num">${Number(p.price) > 0 ? esc(CRM.money(p.price)) : '<span class="chip" style="--c:#f59e0b">brak ceny</span>'}</td>
         <td class="num">${p.promo_price != null ? esc(CRM.money(p.promo_price)) + (p.promo_label ? `<small class="muted block">${esc(p.promo_label)}</small>` : "") : "–"}</td>
-        <td class="num">${Number(p.extra_price) > 0 ? "+ " + esc(CRM.money(p.extra_price)) : "–"}</td>
+        <td class="num">${Number(p.extra_price) > 0 ? "+ " + esc(CRM.money(p.extra_price)) + (p.extra_price_low != null ? `<small class="muted block">albo ${esc(CRM.money(p.extra_price_low))}</small>` : "") : "–"}</td>
         <td>${p.is_active ? '<span class="chip" style="--c:#16a34a">Do sprzedaży</span>' : '<span class="chip" style="--c:#94a3b8">Wyłączony</span>'}</td>
         <td class="row-actions"><button type="button" class="btn-mini" data-act="edit" data-id="${p.id}">Edytuj</button>` +
         `<button type="button" class="btn-mini${p.is_active ? " danger" : ""}" data-act="toggle" data-id="${p.id}">${p.is_active ? "Wyłącz" : "Włącz"}</button>` +
@@ -98,6 +98,7 @@ CRM.initProducts = function initProducts() {
     $("prod-desc").value = p ? p.description : "";
     $("prod-promo").value = p && p.promo_price != null ? priceInput(p.promo_price) : "";
     $("prod-extra").value = p && Number(p.extra_price) ? priceInput(p.extra_price) : "";
+    $("prod-extra-low").value = p && p.extra_price_low != null ? priceInput(p.extra_price_low) : "";
     $("prod-features").value = p ? p.features || "" : "";
     $("prod-promo-label").value = p ? p.promo_label || "" : "";
     $("prod-promo-months").value = p && p.promo_months != null ? p.promo_months : "";
@@ -174,6 +175,8 @@ Potem wgrasz taryfy od nowa: „Dodaj brakujące z wzornika” albo „Wgraj pli
     const promoRaw = $("prod-promo").value.trim(), promo = promoRaw ? parsePrice(promoRaw) : null, extra = parsePrice($("prod-extra").value);
     if (promoRaw && promo === null) { setError("Cena z promocją musi być kwotą, np. 85 albo 85,50."); return; }
     if (extra === null) { setError("Dopłata za kolejny numer musi być kwotą, np. 25."); return; }
+    const lowRaw = $("prod-extra-low").value.trim(), low = lowRaw ? parsePrice(lowRaw) : null;
+    if (lowRaw && low === null) { setError("Tańsza opcja kolejnego numeru musi być kwotą, np. 15 (albo puste)."); return; }
     const monthsRaw = $("prod-promo-months").value.trim(), months = monthsRaw === "" ? null : Number(monthsRaw);
     if (months !== null && !(Number.isInteger(months) && months >= 0 && months <= 60)) { setError("Miesiące promocji: liczba od 0 do 60 (albo puste)."); return; }
     const monthPrice = parsePrice($("prod-promo-month-price").value);
@@ -186,7 +189,7 @@ Potem wgrasz taryfy od nowa: „Dodaj brakujące z wzornika” albo „Wgraj pli
       if (parts.length !== 4 || !parts[0] || !/^\d+$/.test(parts[1]) || mp === null || pp === null) { setError(`Inne promocje: „${line}” – wpisz np. „6 miesięcy za 0 zł; 6; 0; 45”.`); return; }
       promos.push({ label: parts[0], months: Number(parts[1]), month_price: mp, price: pp });
     }
-    const body = { promos, name, price, unit, description: $("prod-desc").value.trim(), promo_price: promo, extra_price: extra, features: $("prod-features").value.trim(),
+    const body = { promos, name, price, unit, description: $("prod-desc").value.trim(), promo_price: promo, extra_price: extra, extra_price_low: low, features: $("prod-features").value.trim(),
       promo_label: $("prod-promo-label").value.trim(), promo_months: months, promo_month_price: monthPrice, info: $("prod-info").value.trim() };
     $("prod-ok").disabled = true;
     try {

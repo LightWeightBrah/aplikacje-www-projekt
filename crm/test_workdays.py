@@ -70,7 +70,8 @@ class CallbackStepsTests(CrmTestBase):
         self.assertEqual(callback_retry_at(rules, 0, local(30, 16, 50)), local(2, 9))
 
     def test_missed_appointments_walk_through_steps(self):
-        lead = self.make_lead(owner=self.agent1, status=Lead.Status.CALLBACK,
+        # umówiony kontakt po rozmowie o ofercie (klient wie, skąd dzwonimy) – „słabe” oddzwonienia mają osobny test
+        lead = self.make_lead(owner=self.agent1, status=Lead.Status.CALLBACK, knows_caller=True,
                               next_contact_at=timezone.now() - timedelta(minutes=10))
         rules = get_rules()
         for missed_before in range(3):

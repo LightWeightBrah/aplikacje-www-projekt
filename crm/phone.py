@@ -81,6 +81,17 @@ def ring(device, phone):
     )
 
 
+def end_ring(user, lead=None):
+    """Karta „Dzwoni do Ciebie / Rozmowa z klientem” znika: telefon zgłosił koniec rozmowy, agent zapisał
+    wynik rozmowy z tym klientem, zamknął kartę albo sam dzwoni do kogoś innego. Dzwonek zostaje w bazie
+    jako „anulowany”, więc wpis z rejestru telefonu dalej go znajdzie (czas rozmowy się policzy)."""
+    rings = CallRequest.objects.filter(user=user, direction=CallRequest.Direction.IN, from_phone=True,
+                                       state=CallRequest.State.DIALING)
+    if lead is not None:
+        rings = rings.filter(lead=lead)
+    return rings.update(state=CallRequest.State.CANCELLED)
+
+
 def _ring_for(user, phone, at):
     for call in CallRequest.objects.filter(
         user=user, direction=CallRequest.Direction.IN, state__in=(CallRequest.State.DIALING, CallRequest.State.CANCELLED),
@@ -140,6 +151,9 @@ def log_calls(device, entries):
             call.save()
             saved += 1
             if answered:
+                # rozmowa z klientem (przychodząca albo wybrana ręcznie na telefonie) to praca, nie przerwa
+                from .work import touch_workday
+                touch_workday(user, work=True, since=at)
                 # wynik rozmowy zapisany w trakcie (agent był szybszy niż rejestr) dostaje czas rozmowy
                 act = (Activity.objects.filter(lead=lead, agent=user, call_seconds__isnull=True, created_at__gte=at)
                        .exclude(outcome__in=NON_CALL_OUTCOMES).order_by("created_at").first())
@@ -196,12 +210,17 @@ def receive_sms(device, sender, text, at_ms=None):
 def sms_row(sms):
     lead = sms.lead
     emails = EMAIL_IN_TEXT.findall(sms.text)
+    # numer w SMS-ie od klienta (np. „numer do teścia, który się tym zajmuje”), którego nie ma w karcie
+    known = {_local_phone(x)[-9:] for x in (lead.phone, lead.phone_alt, sms.sender) if x}
+    numbers = [re.sub(r"\D", "", n) for n in NUMBER_IN_TEXT.findall(sms.text)] if sms.kind == IncomingSms.Kind.CLIENT else []
     return {
         "id": sms.pk, "kind": sms.kind, "sender": sms.sender, "text": sms.text, "seen": sms.seen,
         "received_at": sms.received_at, "lead": lead.pk, "name": lead.display_name, "status": lead.status,
         "phone": lead.phone, "lead_email": lead.email,
         # e-mail w treści, którego klient nie ma jeszcze w karcie („wyślę maila SMS-em”)
         "email": next((e for e in emails if e.lower() != (lead.email or "").lower()), ""),
+        "number": next((n for n in numbers if n[-9:] not in known), ""),
+        "company": lead.company.name if lead.company_id else "",
     }
 
 
@@ -213,6 +232,10 @@ def live(user):
     ring_call = (CallRequest.objects.select_related("lead", "lead__company")
                  .filter(user=user, direction=CallRequest.Direction.IN, state=CallRequest.State.DIALING,
                          started_at__gte=now - timedelta(minutes=RING_MINUTES)).order_by("-started_at").first())
+    if ring_call and _ring_logged(user, ring_call):
+        # rejestr telefonu już opisał tę rozmowę, a dzwonek się z nim nie złączył – karta niepotrzebna
+        CallRequest.objects.filter(pk=ring_call.pk).update(state=CallRequest.State.CANCELLED)
+        ring_call = None
     ringing = None
     if ring_call:
         lead = ring_call.lead
@@ -242,6 +265,17 @@ def live(user):
         # czerwona liczba przy „SMS” tylko za SMS-y od klientów – wiadomości od sieci są mniej ważne
         "sms_unseen": IncomingSms.objects.filter(user=user, seen=False, kind=IncomingSms.Kind.CLIENT).count(),
     }
+
+
+def _ring_logged(user, ring_call):
+    """W rejestrze połączeń jest już ta rozmowa (ten numer, mniej więcej ta sama chwila) albo agent potem
+    dzwonił z CRM – rozmowa przychodząca dawno się skończyła."""
+    done = CallRequest.objects.filter(user=user, state=CallRequest.State.DONE,
+                                      started_at__gte=ring_call.started_at - SAME_CALL).exclude(pk=ring_call.pk)
+    if done.filter(direction=CallRequest.Direction.OUT, from_phone=False,
+                   started_at__gte=ring_call.started_at + SAME_CALL).exists():
+        return True
+    return any(_same_number(c.phone, ring_call.phone) for c in done.filter(direction=CallRequest.Direction.IN))
 
 
 def why_now(user, lead):

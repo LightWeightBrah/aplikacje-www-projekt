@@ -205,6 +205,7 @@ class RecordingTests(CrmTestBase):
         self.agent1.save()
         when = timezone.now()
         month = timezone.localtime(when).strftime("%Y-%m")
+        day = timezone.localtime(when).strftime("%Y-%m-%d")   # w miesiącu folder dnia
         self.upload(self.call(started_at=when))
         self.upload(self.call(started_at=when))
         token2 = DialerDevice.objects.create(user=self.agent2, name="Xiaomi", token="s" * 64).token
@@ -214,9 +215,9 @@ class RecordingTests(CrmTestBase):
         recs = list(CallRecording.objects.order_by("pk"))
         self.assertEqual(len(recs), 3)
         paths = [self.path_of(r.drive_file_id) for r in recs]
-        self.assertEqual(paths[0], [recordings.ROOT_FOLDER_NAME, "Jan Kowalski (agent1)", month])
+        self.assertEqual(paths[0], [recordings.ROOT_FOLDER_NAME, "Jan Kowalski (agent1)", month, day])
         self.assertEqual(paths[1], paths[0])
-        self.assertEqual(paths[2], [recordings.ROOT_FOLDER_NAME, "agent2", month])
+        self.assertEqual(paths[2], [recordings.ROOT_FOLDER_NAME, "agent2", month, day])
         self.assertEqual(self.google.parents[recs[0].drive_file_id], self.google.parents[recs[1].drive_file_id])
         folders = [n for i, n in self.google.names.items() if self.google.files[i] == "folder"]
         self.assertEqual(folders.count("Jan Kowalski (agent1)"), 1)
@@ -279,3 +280,42 @@ class RecordingTests(CrmTestBase):
         self.client.get("/api/dialer/poll/?rec=0&v=1.2", HTTP_X_DIALER_TOKEN=self.token)
         d = self.api(self.agent1).get("/api/dialer/status/").json()
         self.assertEqual((d["recording"], d["can_record"]), (True, False))
+
+
+class AudioLevelTests(CrmTestBase):
+    """Cichy klient i głośny agent w jednym nagraniu: po wyrównaniu obie strony są podobnie głośne."""
+
+    def test_quiet_part_gets_louder(self):
+        import io
+
+        import numpy as np
+        import soundfile as sf
+
+        from .audio_level import level_recording
+
+        rate = 16000
+        t = np.arange(rate * 4) / rate
+        voice = np.sin(2 * np.pi * 220 * t).astype(np.float32)
+        hush = np.random.default_rng(1).normal(0, 0.0005, 2 * rate).astype(np.float32)   # chwila ciszy (szum tła)
+        x = np.concatenate([voice * 0.3, voice * 0.02, hush]).astype(np.float32)   # agent 0,3, klient 0,02 (−23 dB)
+        raw = io.BytesIO()
+        sf.write(raw, x, rate, format="OGG", subtype="OPUS")
+        out, kind = level_recording(raw.getvalue(), "audio/ogg")
+        self.assertEqual(kind, "audio/ogg")
+        y, _ = sf.read(io.BytesIO(out), dtype="float32")
+        rms = lambda a: float(np.sqrt((a ** 2).mean()))
+        n = rate * 4
+        before = 20 * np.log10(rms(x[:n]) / rms(x[n:2 * n]))
+        after = 20 * np.log10(rms(y[rate:n]) / rms(y[n + rate:2 * n]))
+        self.assertLess(rms(y[2 * n + rate:]), 0.01)   # ciszy nie pompujemy (po chwili)
+        self.assertGreater(before, 20)
+        self.assertLess(after, 6)                 # różnica z ponad 20 dB do kilku dB
+
+    def test_bad_or_other_files_stay_unchanged(self):
+        from .audio_level import level_recording
+
+        self.assertEqual(level_recording(b"OggS-niepoprawny", "audio/ogg"), (b"OggS-niepoprawny", "audio/ogg"))
+        junk = b"OggS" + b"x" * 5000
+        self.assertEqual(level_recording(junk, "audio/ogg")[0], junk)
+        data = b"m4a"
+        self.assertIs(level_recording(data, "audio/mp4")[0], data)

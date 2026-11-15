@@ -74,6 +74,46 @@ class RingAndCallLogTests(PhoneTestBase):
         self.assertEqual(CallRequest.objects.count(), 1)
 
 
+class RingCardEndsTests(PhoneTestBase):
+    """Karta „Rozmowa z klientem” znika po rozmowie, nawet gdy wpis z rejestru telefonu się nie złączy."""
+
+    def ringing(self):
+        return self.api(self.agent1).get("/api/phone/live/").data["ringing"]
+
+    def test_phone_reports_idle(self):
+        self.dialer("/api/dialer/phone/ring/", {"phone": "600100200"})
+        self.assertIsNotNone(self.ringing())
+        self.assertEqual(self.dialer("/api/dialer/phone/idle/", {}).json(), {"ended": 1})
+        self.assertIsNone(self.ringing())
+        # rejestr przychodzi później i dalej trafia w ten sam dzwonek (czas rozmowy się liczy)
+        self.dialer("/api/dialer/phone/log/", {"calls": [{"phone": "600100200", "type": "in", "seconds": 70, "at": ms(timezone.now())}]})
+        call = CallRequest.objects.get(direction=CallRequest.Direction.IN)
+        self.assertEqual((call.state, call.duration_seconds), ("done", 70))
+
+    def test_saving_outcome_for_that_client_ends_card(self):
+        self.dialer("/api/dialer/phone/ring/", {"phone": "600100200"})
+        self.api(self.agent1).post("/api/activities/", {"lead": self.lead.id, "outcome": "refused"}, format="json")
+        self.assertIsNone(self.ringing())
+
+    def test_close_button_and_calling_someone_else(self):
+        self.dialer("/api/dialer/phone/ring/", {"phone": "600100200"})
+        self.assertEqual(self.api(self.agent1).post("/api/phone/ring/dismiss/").data, {"ended": 1})
+        self.assertIsNone(self.ringing())
+        self.dialer("/api/dialer/phone/ring/", {"phone": "600100200"})
+        other = self.make_lead(owner=self.agent1, phone="600100300")
+        self.api(self.agent1).post("/api/dialer/call/", {"lead": other.id}, format="json")
+        self.assertIsNone(self.ringing())
+
+    def test_log_entry_that_did_not_match_ends_card(self):
+        ring = timezone.now() - timedelta(minutes=10)
+        CallRequest.objects.create(user=self.agent1, lead=self.lead, phone="600100200", direction=CallRequest.Direction.IN,
+                                   from_phone=True, state=CallRequest.State.DIALING, started_at=ring)
+        CallRequest.objects.create(user=self.agent1, lead=self.lead, phone="+48 600 100 200", direction=CallRequest.Direction.IN,
+                                   from_phone=True, state=CallRequest.State.DONE, answered=True, started_at=ring + timedelta(seconds=30),
+                                   ended_at=ring + timedelta(minutes=3), duration_seconds=150)
+        self.assertIsNone(self.ringing())
+
+
 class VoicemailTests(PhoneTestBase):
     def test_no_answer_with_seconds_is_voicemail_not_talk(self):
         call = CallRequest.objects.create(user=self.agent1, lead=self.lead, phone=self.lead.phone,
@@ -124,6 +164,16 @@ class IncomingSmsTests(PhoneTestBase):
 
 
 @override_settings(ALLOWED_HOSTS=["testserver"])
+class SmsNumberTests(PhoneTestBase):
+    def test_number_in_client_sms_is_offered_as_new_contact(self):
+        self.dialer("/api/dialer/phone/sms/", {"sender": "+48600100200", "text": "Numer do teścia: 501 202 303, on decyduje"})
+        row = self.api(self.agent1).get("/api/phone/sms/").data["results"][0]
+        self.assertEqual(row["number"], "501202303")
+        self.dialer("/api/dialer/phone/sms/", {"sender": "+48600100200", "text": "To mój numer 600100200", "at": 1})
+        rows = self.api(self.agent1).get("/api/phone/sms/").data["results"]
+        self.assertEqual([r["number"] for r in rows if "mój numer" in r["text"]], [""])   # własny numer klienta – nic
+
+
 class SelfPhoneTests(PhoneTestBase):
     def test_text_goes_to_private_number_without_flood_block(self):
         api = self.api(self.agent1)

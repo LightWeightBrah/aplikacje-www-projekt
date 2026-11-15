@@ -1,4 +1,4 @@
-"""Taryfy firmowe T-Mobile z wzornika ofert zespołu (wersja 11.0): komórkowe S / M100 / M / L / VIP,
+"""Taryfy firmowe T-Mobile z wzornika ofert zespołu (wersja 11.6): komórkowe S / M100 / M / L / VIP,
 światłowód M / L / VIP (blok i dom) i Magenta TV S / M / L.
 
 Używa ich `seed_demo` (lokalnie), przycisk „Wgraj taryfy z wzornika” na stronie „Taryfy i produkty”
@@ -42,22 +42,23 @@ def mobile_info(speed, eu_minutes):
         "Kolejny numer (Kontrakt Dodatkowy) za 25 zł: internet 30 Mb/s; za 35 zł: 150 Mb/s; KD Plus za 50 zł: 300 Mb/s i 27 GB w UE",
         f"Minuty do UE (połączenia z Polski na numery w innych krajach UE): {eu_minutes} na karcie, "
         "na numerach 100 (bez telefonu) albo 200 (z telefonem); kraje spoza UE nie wchodzą w pakiet",
-        "Promocja „6 miesięcy gratis”: przez 6 miesięcy 0 zł, potem cena standardowa",
+        "Promocja „6 miesięcy gratis”: przez 6 miesięcy 0 zł za numer główny (pierwszy), kolejne numery płatne "
+        "od początku; potem cena standardowa",
+        "Kolejny numer (2., 3., …) w tej taryfie: +25 zł netto (Kontrakt Dodatkowy). Klient chce tańsze numery? "
+        "Dodaj w ofercie osobną usługę „JUMP proFirma XS” (15 zł za numer, 10 GB)",
         "Nie łączyć negocjowanych cen KP ze zniżką 6×0 na karcie internetowej",
     )
 
 
 def fiber_info(home):
-    where = "dom (SFH) – zabudowa jednorodzinna, +10 zł" if home else "blok (MFH) – zabudowa wielorodzinna"
+    where = "dom (SFH) – zabudowa jednorodzinna, +10 zł (także w promocji: 20 zł)" if home else "blok (MFH) – zabudowa wielorodzinna"
     return features(
         f"Cena dla: {where}",
         "Prędkość zależy tylko od taryfy (M 300 / L 600 / VIP 900 Mb/s) – blok i dom różnią się tylko ceną",
         "Umowa na 24 miesiące, router HOME BOX w cenie",
-        "Jedyna promocja na światłowód: „12 miesięcy za 10 zł”, od 13. miesiąca cena standardowa "
-        "(potwierdzone 09.11.2026; „6 miesięcy za 0 zł” i „12 miesięcy za 50 zł” na światłowód NIE obowiązują)",
-        "Cena 10 zł i ceny od 13. miesiąca są po rabatach (regulamin z 14.03.2026): zestaw z Kontraktem Podstawowym "
-        "na jednej fakturze −10 zł, e-faktura i terminowe płatności −10 zł, zgody marketingowe −5 zł; bez rabatów 35 zł "
-        "w pierwszych 12 miesiącach",
+        "Jedyna promocja na światłowód: „12 miesięcy za 10 zł” (dom: 20 zł), od 13. miesiąca cena z cennika "
+        "(wzornik 11.6; „6 miesięcy za 0 zł” i „12 miesięcy za 50 zł” na światłowód NIE obowiązują)",
+        "Cennik (wzornik 11.6, netto): blok M 55 / L 75 / VIP 110 zł, dom M 65 / L 85 / VIP 120 zł",
         "Przyłączenie do sieci 1 zł netto; po 24 miesiącach abonament rośnie o 10 zł netto",
         "Przed sprzedażą sprawdź dostępność światłowodu pod adresem klienta",
     )
@@ -101,7 +102,34 @@ def tv_info(plan):
         f"Liczba kanałów: {CHANNEL_COUNTS[plan]} (lista T-Mobile, stan na {CHANNELS_AS_OF})",
         "Oglądanie na dekoderze i na 3 urządzeniach naraz (telefon, tablet, komputer), wideo na żądanie (VOD)",
         *every,
-        "Za dopłatą: pakiet CANAL+ SUPER SPORT (" + ", ".join(CANAL_PLUS_SUPER_SPORT[:6]) + " i inne)",
+        "Za dopłatą: pakiet CANAL+ SUPER SPORT (" + ", ".join(CANAL_PLUS_SUPER_SPORT[:6]) + " i inne)"
+        + (": do M i L – 6 miesięcy gratis, potem 63,89 zł netto (69 zł brutto); w ofercie dodaj „" + SPORT_NAME + "”"
+           if plan in ("M", "L") else " – tylko do pakietów M i L"),
+    )
+
+
+SPORT_NAME = "Magenta TV dodatek CANAL+ SUPER SPORT"
+
+
+def sport_problem(products):
+    """Dodatek CANAL+ SUPER SPORT jest tylko do Magenta TV M albo L (regulamin T-Mobile dla firm).
+    Zwraca komunikat błędu albo pusty tekst."""
+    import re
+
+    names = [p.name for p in products]
+    if not any(re.search(r"canal\+?\s*super\s*sport", n, re.I) for n in names):
+        return ""
+    tv_ml = re.compile(r"^\s*magenta\s+tv\s+(m|l)(\s|$)", re.I)
+    if any(tv_ml.match(n) for n in names):
+        return ""
+    return "Dodatek CANAL+ SUPER SPORT można dodać tylko do Magenta TV M albo L – dodaj też pakiet TV."
+
+
+def sport_info():
+    return features(
+        "Dodatek tylko do Magenta TV M albo L (do S się nie da)",
+        "Przez pierwsze 6 miesięcy gratis, potem 63,89 zł netto (69 zł brutto) miesięcznie",
+        "Kanały: " + ", ".join(CANAL_PLUS_SUPER_SPORT),
     )
 
 
@@ -119,9 +147,27 @@ NONE = None   # brak promocji (telewizja)
 FIBER_PROMO = "12 miesięcy za 10 zł"
 
 
+FIBER_HOME_EXTRA = D("10")   # dom (SFH) jest o 10 zł droższy – także w miesiącach promocji (20 zł)
+# Kolejny numer w S–VIP kosztuje 25 zł (Kontrakt Dodatkowy); 15 zł to tańszy numer JUMP proFirma XS. W ofercie
+# (wzornik 11.6) jest zdanie „Każdy kolejny numer można dobrać w dalszym czasie za 15/25 zł” – stąd ta cena.
+EXTRA_LOW = D("15")
+TV_PROMO = "6 miesięcy gratis"
+
+
 def fiber_extra(home):
-    return {"promo_label": FIBER_PROMO, "promo_months": 12, "promo_month_price": D("10"), "info": fiber_info(home),
-            "promos": []}
+    return {"promo_label": FIBER_PROMO, "promo_months": 12, "promo_month_price": D("10") + (FIBER_HOME_EXTRA if home else 0),
+            "info": fiber_info(home), "promos": []}
+
+
+def mobile_extra(speed, eu_minutes):
+    return {"info": mobile_info(speed, eu_minutes), "extra_price_low": EXTRA_LOW}
+
+
+def tv_extra(plan):
+    more = {"info": tv_info(plan)}
+    if plan in ("M", "L"):   # wzornik 11.6: oferta promocyjna – M i L gratis przez pierwsze 6 miesięcy
+        more.update(promo_label=TV_PROMO, promo_months=6, promo_month_price=D("0"))
+    return more
 
 # nazwa, cena netto 1. numeru / sztuki, cena po promocji, każdy kolejny numer, punkty oferty, dodatki:
 # inna promocja niż „6 miesięcy gratis” (promo_label, promo_months, promo_month_price), inne promocje
@@ -131,12 +177,11 @@ STANDARD_TARIFFS = (
     # Komórkowe – przeniesienie numerów
     ("S", D("45"), D("50"), D("25"),
      mobile("50 GB przez pierwsze 3 miesiące, następnie 40 GB (internet współdzielony)", "40 GB"),
-     {"info": mobile_info("150 Mb/s", 50)}),
-    ("M100", D("55"), D("65"), D("25"), mobile("100 GB (internet współdzielony)", "100 GB"),
-     {"info": mobile_info("150 Mb/s", 50)}),
-    ("M", D("70"), D("85"), D("25"), mobile("Bez limitu", "Bez limitu"), {"info": mobile_info("150 Mb/s", 100)}),
-    ("L", D("85"), D("105"), D("25"), mobile("Bez limitu", "Bez limitu"), {"info": mobile_info("300 Mb/s", 200)}),
-    ("VIP", D("105"), D("140"), D("25"), mobile("Bez limitu", "Bez limitu"), {"info": mobile_info("bez limitu", 500)}),
+     mobile_extra("150 Mb/s", 50)),
+    ("M100", D("55"), D("55"), D("25"), mobile("100 GB (internet współdzielony)", "100 GB"), mobile_extra("150 Mb/s", 50)),
+    ("M", D("70"), D("85"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("150 Mb/s", 100)),
+    ("L", D("85"), D("105"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("300 Mb/s", 200)),
+    ("VIP", D("105"), D("140"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("bez limitu", 500)),
     # Sam numer głosowy (Kontrakt Podstawowy + kolejne Kontrakty Dodatkowe) i najtańszy numer – z maila po szkoleniu
     ("Kontrakt Podstawowy", D("40"), D("40"), D("25"), kp_features(),
      {"promo_label": "6 miesięcy za 0 zł", "promo_months": 6, "promo_month_price": D("0"), "info": kp_info()}),
@@ -144,17 +189,24 @@ STANDARD_TARIFFS = (
      {"info": features("Najtańszy numer: 15 zł netto, umowa na 24 miesiące",
                        "Po wyczerpaniu limitu w UE: 7,48 zł netto za 1 GB")}),
     # Magenta Światłowód Biznes (umowa na 24 miesiące) – cena zależy od zabudowy: blok (MFH) albo dom (SFH)
-    ("Światłowód M – blok", D("45"), D("45"), D("0"), fiber("do 300 Mb/s"), fiber_extra(False)),
-    ("Światłowód M – dom", D("55"), D("55"), D("0"), fiber("do 300 Mb/s"), fiber_extra(True)),
-    ("Światłowód L – blok", D("65"), D("65"), D("0"), fiber("do 600 Mb/s"), fiber_extra(False)),
-    ("Światłowód L – dom", D("75"), D("75"), D("0"), fiber("do 600 Mb/s"), fiber_extra(True)),
-    ("Światłowód VIP – blok", D("100"), D("100"), D("0"), fiber("do 900 Mb/s"), fiber_extra(False)),
-    ("Światłowód VIP – dom", D("110"), D("110"), D("0"), fiber("do 900 Mb/s"), fiber_extra(True)),
+    # (wzornik 11.6: blok 55 / 75 / 110, dom 65 / 85 / 120)
+    ("Światłowód M – blok", D("55"), D("55"), D("0"), fiber("do 300 Mb/s"), fiber_extra(False)),
+    ("Światłowód M – dom", D("65"), D("65"), D("0"), fiber("do 300 Mb/s"), fiber_extra(True)),
+    ("Światłowód L – blok", D("75"), D("75"), D("0"), fiber("do 600 Mb/s"), fiber_extra(False)),
+    ("Światłowód L – dom", D("85"), D("85"), D("0"), fiber("do 600 Mb/s"), fiber_extra(True)),
+    ("Światłowód VIP – blok", D("110"), D("110"), D("0"), fiber("do 900 Mb/s"), fiber_extra(False)),
+    ("Światłowód VIP – dom", D("120"), D("120"), D("0"), fiber("do 900 Mb/s"), fiber_extra(True)),
     # Magenta TV – ceny netto z rabatami (brutto z VAT 8%: 20 / 50 / 80 zł)
     # liczby kanałów jak na t-mobile.pl (lista z 1.07.2026); wzornik 11.0 miał jeszcze 85 / 147 / 193
-    ("Magenta TV S", D("18.52"), NONE, D("0"), tv(CHANNEL_COUNTS["S"], True), {"info": tv_info("S")}),
-    ("Magenta TV M", D("46.30"), NONE, D("0"), tv(CHANNEL_COUNTS["M"], True), {"info": tv_info("M")}),
-    ("Magenta TV L", D("74.07"), NONE, D("0"), tv(CHANNEL_COUNTS["L"], False), {"info": tv_info("L")}),
+    # (wzornik 11.6: M i L w ofercie promocyjnej 6 miesięcy gratis, potem cena z cennika)
+    ("Magenta TV S", D("18.52"), NONE, D("0"), tv(CHANNEL_COUNTS["S"], True), tv_extra("S")),
+    ("Magenta TV M", D("46.30"), D("46.30"), D("0"), tv(CHANNEL_COUNTS["M"], True), tv_extra("M")),
+    ("Magenta TV L", D("74.07"), D("74.07"), D("0"), tv(CHANNEL_COUNTS["L"], False), tv_extra("L")),
+    # dodatek do M i L: 6 miesięcy gratis, potem 63,89 zł netto (69 zł brutto)
+    (SPORT_NAME, D("63.89"), D("63.89"), D("0"),
+     features("Pakiet CANAL+ SUPER SPORT (dodatek do Magenta TV M albo L)",
+              "Przez pierwsze 6 miesięcy gratis, potem 63,89 zł netto (69 zł brutto)"),
+     {"promo_label": TV_PROMO, "promo_months": 6, "promo_month_price": D("0"), "info": sport_info()}),
 )
 
 
@@ -165,7 +217,7 @@ def tariff_defaults(order, price, promo, extra, points, more=None):
             "unit": "mies.", "sort_order": order, "is_active": True,
             "promo_label": more.get("promo_label", ""), "promo_months": more.get("promo_months"),
             "promo_month_price": more.get("promo_month_price", Decimal("0")), "info": more.get("info", ""),
-            "promos": more.get("promos", [])}
+            "promos": more.get("promos", []), "extra_price_low": more.get("extra_price_low")}
 
 
 def clean_promos(value):
@@ -230,6 +282,7 @@ TARIFF_COLUMNS = (
     ("promo_month_price", "Cena w miesiącach promocji (zł netto)"),
     ("info", "Informacje dla agenta (np. lista kanałów)"),
     ("promos", "Inne promocje (nazwa; miesiące; cena w miesiącach; cena potem)"),
+    ("extra_price_low", "Kolejny numer – tańsza opcja (zł, puste = brak)"),
 )
 MAX_TARIFF_FILE_BYTES = 1024 * 1024
 
@@ -263,8 +316,9 @@ def tariffs_to_xlsx(products):
             p.name, float(p.price), float(p.promo_price) if p.promo_price is not None else None,
             float(p.extra_price), p.unit, p.features, p.description, "tak" if p.is_active else "nie", p.sort_order,
             p.promo_label, p.promo_months, float(p.promo_month_price), p.info, promos_to_text(p.promos),
+            float(p.extra_price_low) if p.extra_price_low is not None else None,
         ])
-    for letter, width in zip("ABCDEFGHIJKLMN", (14, 14, 14, 14, 10, 60, 30, 12, 10, 22, 12, 14, 60, 50)):
+    for letter, width in zip("ABCDEFGHIJKLMNO", (14, 14, 14, 14, 10, 60, 30, 12, 10, 22, 12, 14, 60, 50, 16)):
         ws.column_dimensions[letter].width = width
     for row in ws.iter_rows(min_row=2):
         for index in (5, 12, 13):   # punkty oferty i ściąga dla agenta: tekst w kilku liniach
@@ -351,6 +405,8 @@ def import_tariffs(uploaded_file):
                         data[field] = str(get(field) or "").strip()[:limit]
                 if "promos" in columns:
                     data["promos"] = promos_from_text(get("promos"))
+                if "extra_price_low" in columns:
+                    data["extra_price_low"] = _money(get("extra_price_low"), "Kolejny numer – tańsza opcja", row_no)
                 if data.get("unit") == "":
                     data["unit"] = "mies."
                 if "is_active" in columns and get("is_active") is not None:
@@ -391,6 +447,8 @@ def load_standard_tariffs(overwrite=False):
             else:
                 # taryfa z wcześniejszej wersji: uzupełniamy tylko puste pola (ceny managera zostają)
                 fill = {f: defaults[f] for f in ("info", "promos") if defaults[f] and not getattr(product, f)}
+                if product.extra_price_low is None and defaults["extra_price_low"] is not None:
+                    fill["extra_price_low"] = defaults["extra_price_low"]
                 if product.promo_price is None and defaults["promo_price"] is not None:   # brak promocji = dodajemy z wzornika
                     fill.update({f: defaults[f] for f in ("promo_price", "promo_label", "promo_months", "promo_month_price")})
                 if fill:

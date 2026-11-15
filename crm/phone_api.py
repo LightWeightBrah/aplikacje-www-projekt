@@ -22,6 +22,7 @@ from .phone import (
     private_phone,
     queue_self_sms,
     receive_sms,
+    end_ring,
     ring,
     sms_row,
     store_file,
@@ -39,6 +40,14 @@ class DialerRingView(DialerDeviceAuthMixin, APIView):
     def post(self, request):
         call = ring(request.auth, request.data.get("phone"))
         return Response({"ok": call is not None, "lead": call.lead_id if call else None})
+
+
+class DialerIdleView(DialerDeviceAuthMixin, APIView):
+    """Telefon: rozmowa się skończyła (telefon już nie dzwoni). Karta „Rozmowa z klientem” w CRM znika od razu."""
+
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        return Response({"ended": end_ring(request.auth.user)})
 
 
 class DialerCallLogView(DialerDeviceAuthMixin, APIView):
@@ -73,6 +82,16 @@ class PhoneLiveView(APIView):
         from .work import dialer_paused
         # „paired” = linki tel: idą przez telefon z dialerem; przy wyłączonym dzwonieniu – zwykłe wybieranie
         return Response({"paired": has_phone(request.user) and not dialer_paused(request.user), **live(request.user)})
+
+
+class PhoneRingDismissView(APIView):
+    """CRM: agent zamknął kartę „Dzwoni do Ciebie / Rozmowa z klientem” (×)."""
+
+    permission_classes = [IsAgentOrManager]
+
+    @extend_schema(request=None, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        return Response({"ended": end_ring(request.user)})
 
 
 class PhoneSmsView(APIView):

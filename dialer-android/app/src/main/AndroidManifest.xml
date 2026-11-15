@@ -15,6 +15,9 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <!-- nagrywanie rozmów (opcjonalne, włącza manager w CRM i agent w aplikacji) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- nagrania rozmów z aplikacji Telefon (Samsung nagrywa obie strony) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- praca w tle (stałe powiadomienie „Dialer gotowy do pracy”) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />

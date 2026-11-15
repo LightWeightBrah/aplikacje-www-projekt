@@ -63,6 +63,8 @@ final class PhoneWatcher {
                 } else if (TelephonyManager.EXTRA_STATE_IDLE.equals(state)) {
                     idleAt = System.currentTimeMillis();   // rozmowa się skończyła: za chwilę wpis w rejestrze
                     syncSoon = true;
+                    // karta „Rozmowa z klientem” w CRM znika od razu (dialer 1.5)
+                    post("/api/dialer/phone/idle/", new JSONObject());
                 }
             }
         };
@@ -123,10 +125,13 @@ final class PhoneWatcher {
     private void syncCallLog() throws Exception {
         if (!has(Manifest.permission.READ_CALL_LOG)) return;
         SharedPreferences p = Api.prefs(ctx);
-        long since = p.getLong(LOG_SINCE, System.currentTimeMillis());
+        long synced = p.getLong(LOG_SINCE, System.currentTimeMillis());
+        // 10 minut zakładki: rozmowa przychodząca, która zaczęła się przed inną (np. dzwonił klient, gdy wybierałeś
+        // numer), też trafi do CRM. Powtórzone wpisy CRM pomija.
+        long since = synced - 10 * 60 * 1000L;
+        long newest = synced;
         String[] cols = {CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DURATION, CallLog.Calls.DATE};
         JSONArray calls = new JSONArray();
-        long newest = since;
         try (Cursor c = ctx.getContentResolver().query(CallLog.Calls.CONTENT_URI, cols,
                 CallLog.Calls.DATE + ">?", new String[]{String.valueOf(since)}, CallLog.Calls.DATE + " ASC")) {
             while (c != null && c.moveToNext() && calls.length() < 50) {
@@ -152,7 +157,7 @@ final class PhoneWatcher {
             Api.Result r = Api.request("POST", base + "/api/dialer/phone/log/", token, b);
             if (r.status != 200) return;   // spróbujemy jeszcze raz (CRM pomija powtórzone wpisy)
         }
-        if (newest > since) p.edit().putLong(LOG_SINCE, newest).apply();
+        if (newest > synced) p.edit().putLong(LOG_SINCE, newest).apply();
     }
 
     private static JSONObject body(String key, String value) {

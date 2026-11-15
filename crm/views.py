@@ -563,14 +563,17 @@ class ActivityViewSet(
             next_contact_note=data.get("next_contact_note"),
             # sprzedane produkty (tylko przy wyniku „Sprzedane”): pary (produkt, ilość)
             sale_items=[
-                (line["product"], line["quantity"], line.get("term_months"), line.get("promo", False), line.get("option", 0))
+                (line["product"], line["quantity"], line.get("term_months"), line.get("promo", False), line.get("option", 0),
+                 line.get("low", False))
                 for line in data.get("sale_lines", [])
             ],
             skip_reason=data.get("skip_reason", ""),
             introduced=data.get("introduced"),
         )
+        from .phone import end_ring
         from .work import attach_call_time, touch_workday
         attach_call_time(serializer.instance)   # czas rozmowy z dialera (jeśli dzwonił przez telefon)
+        end_ring(self.request.user, lead)       # karta „Rozmowa z klientem” tego klienta znika
         touch_workday(self.request.user, work=True)   # zapis rozmowy = praca
 
     @extend_schema(request=ActivityNoteSerializer, responses=ActivitySerializer)

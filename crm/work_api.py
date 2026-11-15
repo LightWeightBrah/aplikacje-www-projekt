@@ -1,6 +1,6 @@
 """API pracy agenta (Solid CRM): „Następny klient”, liczniki follow-upów, oferty i dialer."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -152,6 +152,20 @@ class WorkLoginView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class WorkActiveView(APIView):
+    """Agent coś robi w CRM (klika, pisze, przewija) – strona zgłasza to najwyżej co 2 minuty.
+
+    Przedłuża dzień pracy (nie ma przerwy, gdy agent pisze notatki albo czyta kartę klienta), ale sam
+    go nie zaczyna: początek pracy to dalej „Następny klient”, telefon albo zapis rozmowy."""
+
+    permission_classes = [IsAgentOrManager]
+
+    @extend_schema(request=None, responses={204: None})
+    def post(self, request):
+        touch_workday(request.user, work=True, only_started=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class WorkLogoutView(APIView):
     """Wylogowanie = wyjście z pracy (godzina wyjścia; kolejny ruch tego dnia znów otwiera dzień)."""
 
@@ -269,6 +283,8 @@ class OfferLineSerializer(serializers.Serializer):
     promo = serializers.BooleanField(default=False)
     # która promocja taryfy (0 = pierwsza); taryfa może mieć kilka, np. światłowód 6×0 zł albo 12×50 zł
     option = serializers.IntegerField(min_value=0, max_value=20, default=0)
+    # tańsza cena kolejnych numerów (np. 15 zł zamiast 25 zł) – tylko taryfy, które ją mają
+    low = serializers.BooleanField(required=False, default=False)
 
 
 class OfferCreateSerializer(serializers.Serializer):
@@ -299,8 +315,12 @@ class OfferCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"product": "Wybierz taryfę."})
         if len(lines) > 10:
             raise serializers.ValidationError({"lines": "W jednej ofercie może być najwyżej 10 usług."})
+        from .tariffs import sport_problem
+        problem = sport_problem([x["product"] for x in lines])
+        if problem:
+            raise serializers.ValidationError({"lines": problem})
         attrs["lines"] = [{"product": x["product"], "quantity": x["quantity"], "term": x["term_months"],
-                           "promo": x["promo"], "option": x.get("option", 0)} for x in lines]
+                           "promo": x["promo"], "option": x.get("option", 0), "low": x.get("low", False)} for x in lines]
         return attrs
 
 
@@ -310,6 +330,8 @@ class OfferPreviewSerializer(serializers.Serializer):
     term_months = serializers.ChoiceField(choices=(24, 36), default=36)
     promo = serializers.BooleanField(default=False)
     option = serializers.IntegerField(min_value=0, max_value=20, default=0)
+    # tańsza cena kolejnych numerów (np. 15 zł zamiast 25 zł) – tylko taryfy, które ją mają
+    low = serializers.BooleanField(required=False, default=False)
 
 
 class OffersView(APIView):
@@ -366,7 +388,8 @@ class OfferPreviewView(APIView):
         serializer = OfferPreviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
-        monthly, commission = offer_numbers(d["product"], d["quantity"], d["term_months"], d["promo"], option=d["option"])
+        monthly, commission = offer_numbers(d["product"], d["quantity"], d["term_months"], d["promo"], option=d["option"],
+                                            low=d["low"] and d["quantity"] > 1)
         return Response({"monthly_total": str(monthly), "commission": str(commission)})
 
 
@@ -432,6 +455,17 @@ class DialerDeviceAuthMixin:
     permission_classes = [IsAuthenticated]
 
 
+FAST_POLL_MS, SLOW_POLL_MS = 700, 3000
+ACTIVE_MINUTES = 10   # tyle po ostatniej pracy w CRM telefon pyta szybko
+
+
+def agent_active(user):
+    """Agent właśnie pracuje (praca w CRM w ostatnich minutach) – telefon ma szybko reagować na „Zadzwoń”."""
+    from .models import WorkDay
+    since = timezone.now() - timedelta(minutes=ACTIVE_MINUTES)
+    return WorkDay.objects.filter(user=user, date=timezone.localdate(), last_work__gte=since).exists()
+
+
 class DialerPollView(DialerDeviceAuthMixin, APIView):
     """Telefon co chwilę pyta: „czy mam coś wybrać?”. 204 = nic.
 
@@ -463,7 +497,11 @@ class DialerPollView(DialerDeviceAuthMixin, APIView):
                 return Response({"type": "sms", "id": sms.pk, "phone": sms.phone, "text": sms.text,
                                  "name": sms.lead.display_name if sms.lead else
                                  ("na Twój telefon" if sms.kind == SmsReminder.Kind.SELF else "próbny SMS")})
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        # dialer 1.5+: jak często pytać – agent pracuje w CRM = co 0,7 s („Zadzwoń” wybiera numer od razu),
+        # inaczej co 3 s (mniej zapytań, gdy telefon leży w nocy)
+        response = Response(status=status.HTTP_204_NO_CONTENT)
+        response["X-Poll-Ms"] = str(FAST_POLL_MS if agent_active(device.user) else SLOW_POLL_MS)
+        return response
 
 
 class DialerSmsDoneView(DialerDeviceAuthMixin, APIView):

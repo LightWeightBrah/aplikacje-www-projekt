@@ -200,3 +200,79 @@ class ActivityTimelineTests(CrmTestBase):
         self.assertIsNotNone(item["rescheduled_to"])
         r = self.post(lead, "no_answer", planned_at="2020-01-01T00:00:00Z")
         self.assertNotEqual(lead.activities.first().planned_at.year, 2020)
+
+
+class WeakCallbackTests(MissedCallTests):
+    """„Proszę zadzwonić później” bez rozmowy o ofercie, a potem nie odebrał: zwykła ponowna próba
+    (inna pora, zwykle inny dzień), w kolejce razem z „Nie odebrali”, a nie co 15 minut / co godzinę."""
+
+    def weak(self, minutes=-30, knows=False):
+        lead = self.appointment(minutes, status=Lead.Status.CALLBACK)
+        Lead.objects.filter(pk=lead.pk).update(knows_caller=knows)
+        lead.refresh_from_db()
+        return lead
+
+    def test_weak_callback_is_retried_like_no_answer(self):
+        from .work import segment_of, work_counts
+
+        lead = self.weak()
+        before = timezone.now()
+        self.post(lead, "no_answer")
+        lead.refresh_from_db()
+        self.assertEqual((lead.status, lead.missed_calls), (Lead.Status.CALLBACK, 1))
+        # nie za 15 minut jak umówiony kontakt
+        self.assertGreater(lead.next_contact_at, callback_retry_at(get_rules(), 0, before) + timedelta(minutes=30))
+        self.assertEqual(segment_of(lead), "retry")
+        counts = work_counts(self.agent1)
+        self.assertEqual((counts["callback"]["total"], counts["retry"]["total"]), (0, 1))
+
+    def test_real_callback_keeps_short_retries(self):
+        lead = self.weak(knows=True)
+        before = timezone.now()
+        self.post(lead, "no_answer")
+        lead.refresh_from_db()
+        expected = callback_retry_at(get_rules(), 0, before)
+        self.assertLess(abs((lead.next_contact_at - expected).total_seconds()), 60)
+
+    def test_real_callbacks_go_first_in_queue(self):
+        from .work import next_work
+
+        weak = self.weak(-60)
+        Lead.objects.filter(pk=weak.pk).update(missed_calls=1, callback_weak=True, next_contact_at=timezone.now() - timedelta(minutes=50))
+        real = self.weak(-10, knows=True)
+        lead, reason = next_work(self.agent1)
+        self.assertEqual((lead.pk, reason), (real.pk, "callback"))
+        Lead.objects.filter(pk=real.pk).update(status=Lead.Status.LOST)
+        lead, reason = next_work(self.agent1)
+        self.assertEqual((lead.pk, reason), (weak.pk, "retry"))
+
+
+class WeakCallbackByTalkTimeTests(MissedCallTests):
+    """CRM sam ocenia „słabe” oddzwonienie po długości rozmowy, w której klient prosił o telefon później."""
+
+    def callback_after_talk(self, seconds, knows):
+        from .models import Activity
+        lead = self.appointment(-30, status=Lead.Status.CALLBACK)
+        Lead.objects.filter(pk=lead.pk).update(knows_caller=knows)
+        Activity.objects.create(lead=lead, agent=self.agent1, outcome=Activity.Outcome.CALLBACK, call_seconds=seconds)
+        self.post(lead, "no_answer")
+        lead.refresh_from_db()
+        return lead
+
+    def test_short_talk_is_weak_even_with_checkbox(self):
+        lead = self.callback_after_talk(40, knows=True)
+        self.assertTrue(lead.callback_weak)
+        self.assertGreater(lead.next_contact_at, timezone.now() + timedelta(hours=3))   # nie co godzinę
+
+    def test_long_talk_is_a_real_callback(self):
+        before = timezone.now()
+        lead = self.callback_after_talk(300, knows=False)
+        self.assertFalse(lead.callback_weak)
+        expected = callback_retry_at(get_rules(), 0, before)                           # krótkie kroki jak dotąd
+        self.assertLess(abs((lead.next_contact_at - expected).total_seconds()), 60)
+
+    def test_real_conversation_clears_flag(self):
+        lead = self.callback_after_talk(40, knows=True)
+        self.post(lead, "callback", next_contact_at=(timezone.now() + timedelta(days=1)).isoformat())
+        lead.refresh_from_db()
+        self.assertFalse(lead.callback_weak)

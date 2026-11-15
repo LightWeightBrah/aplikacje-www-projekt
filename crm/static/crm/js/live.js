@@ -61,7 +61,7 @@ CRM.initPhone = function initPhone() {
     const talking = Date.now() - new Date(r.since).getTime() > 45000;
     const head = talking ? "Rozmowa z klientem" : "Dzwoni do Ciebie";
     const open = CRM.queueCurrentId && CRM.queueCurrentId() === r.lead;
-    const html = `<div class="rem-bar"><span class="rem-icon rb-ic" aria-hidden="true">📞</span><span class="rem-kind">${head}</span></div>
+    const html = `<div class="rem-bar"><span class="rem-icon rb-ic" aria-hidden="true">📞</span><span class="rem-kind">${head}</span><button type="button" class="rem-x" data-ring-x aria-label="Zamknij" title="Rozmowa się skończyła – zamknij kartę">&times;</button></div>
       <div class="rem-body">${r.lead
         ? `<div class="rem-name">${esc(r.name)}</div>
            <div class="rem-company">${esc([STATUS(r.status), r.phone].filter(Boolean).join(" · "))}</div>
@@ -78,7 +78,15 @@ CRM.initPhone = function initPhone() {
       if (CRM.queueCurrentId && CRM.queueCurrentId() === null && performance.now() > 6000) openLead(r.lead);
     }
   }
-  bar.addEventListener("click", (e) => { const b = e.target.closest("[data-ring-open]"); if (b) { openLead(Number(b.dataset.ringOpen)); setTimeout(() => last && paintRing(last.ringing), 300); } });
+  bar.addEventListener("click", (e) => {
+    if (e.target.closest("[data-ring-x]")) {   // × – rozmowa się skończyła (telefon nie zawsze to zgłosi)
+      if (last) last.ringing = null;
+      paintRing(null);
+      post("/api/phone/ring/dismiss/", {});
+      return;
+    }
+    const b = e.target.closest("[data-ring-open]"); if (b) { openLead(Number(b.dataset.ringOpen)); setTimeout(() => last && paintRing(last.ringing), 300); }
+  });
 
   /* ---------- karty „już dostępny” i „klient dzwonił” ---------- */
   const dismissed = () => { try { return JSON.parse(localStorage.getItem(DISMISSED) || "[]"); } catch { return []; } };

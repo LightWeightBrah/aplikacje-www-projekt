@@ -34,6 +34,7 @@ urlpatterns = [
     path("devices/<int:pk>/revoke/", device_api.DeviceRevokeView.as_view(), name="device-revoke"),
     path("work/login/", work_api.WorkLoginView.as_view(), name="work-login"),
     path("work/logout/", work_api.WorkLogoutView.as_view(), name="work-logout"),
+    path("work/active/", work_api.WorkActiveView.as_view(), name="work-active"),
     path("work/attendance/", work_api.AttendanceView.as_view(), name="work-attendance"),
     path("work/minutes/", work_api.WorkMinutesView.as_view(), name="work-minutes"),
     path("offers/", work_api.OffersView.as_view(), name="offers"),
@@ -57,6 +58,8 @@ urlpatterns = [
     # telefon zgłasza, co się na nim dzieje (dzwoni klient, rejestr połączeń, SMS-y) – crm/phone.py
     path("dialer/phone/ring/", phone_api.DialerRingView.as_view(), name="dialer-ring"),
     path("dialer/phone/log/", phone_api.DialerCallLogView.as_view(), name="dialer-call-log"),
+    path("dialer/phone/idle/", phone_api.DialerIdleView.as_view(), name="dialer-idle"),
+    path("phone/ring/dismiss/", phone_api.PhoneRingDismissView.as_view(), name="phone-ring-dismiss"),
     path("dialer/phone/sms/", phone_api.DialerIncomingSmsView.as_view(), name="dialer-incoming-sms"),
     path("phone/live/", phone_api.PhoneLiveView.as_view(), name="phone-live"),
     path("phone/sms/", phone_api.PhoneSmsView.as_view(), name="phone-sms"),

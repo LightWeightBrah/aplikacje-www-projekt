@@ -181,6 +181,8 @@ public class MainActivity extends Activity {
         need.add(Manifest.permission.RECEIVE_SMS);   // SMS-y od klientów i „numer już dostępny” w CRM
         if (Build.VERSION.SDK_INT >= 28) need.add(Manifest.permission.ANSWER_PHONE_CALLS);   // „Rozłącz” w CRM
         if (Build.VERSION.SDK_INT >= 33) need.add(Manifest.permission.POST_NOTIFICATIONS);
+        // nagrania rozmów z aplikacji Telefon (Samsung: obie strony, także przez słuchawki) – dialer 1.6
+        need.add(Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE);
         List<String> missing = new ArrayList<>();
         for (String p : need) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
         if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), 1);

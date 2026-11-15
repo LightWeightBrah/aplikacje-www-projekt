@@ -101,7 +101,7 @@ class PromoListTests(CrmTestBase):
         old.refresh_from_db(); tv.refresh_from_db()
         self.assertEqual(old.price, Decimal("44"))            # cena managera zostaje
         self.assertEqual(old.promos, [])                       # światłowód ma jedną promocję
-        self.assertEqual((old.promo_price, old.promo_label), (Decimal("45"), "12 miesięcy za 10 zł"))
+        self.assertEqual((old.promo_price, old.promo_label), (Decimal("55"), "12 miesięcy za 10 zł"))
         self.assertIn("Polsat", tv.info)
         self.assertEqual(load_standard_tariffs()[1], [])       # drugi raz nic się nie zmienia
 
@@ -115,3 +115,96 @@ class QueueChannelsTests(CrmTestBase):
         tv = r.context["tv_channels"]
         self.assertIn("TVP 1", tv["packages"]["S"][0]["channels"])
         self.assertTrue(any("HBO HD" in g["channels"] for g in tv["packages"]["L"]))
+
+
+class Template116Tests(CrmTestBase):
+    """Wzornik ofert 11.6: kolejny numer 25 albo 15 zł, promocja gratis tylko na numer główny,
+    światłowód w domu 20 zł w promocji, Magenta TV M/L 6 miesięcy gratis i dodatek CANAL+ SUPER SPORT."""
+
+    def setUp(self):
+        super().setUp()
+        load_standard_tariffs()
+        self.config = OfferConfig.get()
+
+    def line(self, name, **extra):
+        from .work import line_numbers
+
+        return line_numbers(self.config, {"product": Product.objects.get(name=name), "quantity": 1, "term": 24,
+                                          "promo": True, **extra})
+
+    def test_new_prices_from_template(self):
+        self.assertEqual(Product.objects.get(name="M100").promo_price, Decimal("55"))
+        prices = {p.name: p.price for p in Product.objects.filter(name__startswith="Światłowód")}
+        self.assertEqual(prices["Światłowód M – blok"], Decimal("55"))
+        self.assertEqual(prices["Światłowód VIP – dom"], Decimal("120"))
+        self.assertEqual(Product.objects.get(name="M").extra_price_low, Decimal("15"))
+
+    def test_mobile_promo_only_for_first_number_and_cheaper_extras(self):
+        n = self.line("M", quantity=3, low=True)
+        # 85 + 2 × 15; w 6 miesiącach promocji: numer główny 0 zł + 2 × 15 zł
+        self.assertEqual((n["monthly"], n["first"], n["extra"]), (Decimal("115.00"), Decimal("30.00"), Decimal("15.00")))
+        self.assertEqual(n["average"], Decimal("93.75"))   # (6 × 30 + 18 × 115) / 24
+        normal = self.line("M", quantity=3)
+        self.assertEqual((normal["monthly"], normal["first"]), (Decimal("135.00"), Decimal("50.00")))
+        one = self.line("M", low=True)   # jeden numer – tańsza opcja nic nie zmienia
+        self.assertEqual((one["monthly"], one["first"], one["low"]), (Decimal("85.00"), Decimal("0.00"), False))
+
+    def test_offer_text_shows_first_number_and_extras(self):
+        from .work import offer_letter_html
+
+        html = offer_letter_html(self.config, [{"product": Product.objects.get(name="L"), "quantity": 2, "term": 24,
+                                                "promo": True, "low": True}])
+        self.assertIn("dotyczy numeru głównego (pierwszego)", html)
+        self.assertIn("Opłata miesięczna przez pierwsze 6 miesięcy: 15,00 zł netto", html)
+        self.assertIn("Pierwszy numer: 105,00 zł netto (przez pierwsze 6 miesięcy gratis)", html)
+        self.assertIn("Każdy kolejny numer (2.): 15,00 zł netto", html)
+        self.assertIn("za 15/25 zł netto miesięcznie", html)
+        self.assertIn("dziękuję za poświęcony czas", html)
+
+    def test_fiber_house_pays_20_in_promo(self):
+        dom = self.line("Światłowód M – dom")
+        self.assertEqual((dom["monthly"], dom["first"]), (Decimal("65.00"), Decimal("20.00")))
+        blok = self.line("Światłowód M – blok")
+        self.assertEqual((blok["monthly"], blok["first"], blok["average"]), (Decimal("55.00"), Decimal("10.00"), Decimal("32.50")))
+
+    def test_tv_promo_and_sport_addon(self):
+        m = self.line("Magenta TV M")
+        self.assertEqual((m["label"], m["first"], m["monthly"]), ("6 miesięcy gratis", Decimal("0.00"), Decimal("46.30")))
+        self.assertIsNone(Product.objects.get(name="Magenta TV S").promo_price)   # S bez promocji
+        sport = self.line("Magenta TV dodatek CANAL+ SUPER SPORT")
+        self.assertEqual((sport["first"], sport["monthly"]), (Decimal("0.00"), Decimal("63.89")))
+
+    def test_sale_with_cheaper_extras(self):
+        lead = self.make_lead(owner=self.agent1, phone="555300099")
+        m = Product.objects.get(name="M")
+        r = self.api(self.agent1).post("/api/activities/", {
+            "lead": lead.id, "outcome": "sold",
+            "sale_lines": [{"product": m.id, "quantity": 4, "term_months": 24, "promo": True, "low": True}]}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(SaleItem.objects.get().total, Decimal("130.00"))   # 85 + 3 × 15
+
+    def test_preview_with_cheaper_extras(self):
+        m = Product.objects.get(name="S")
+        r = self.api(self.agent1).post("/api/offers/preview/", {"product": m.id, "quantity": 2, "term_months": 24, "low": True},
+                                       format="json")
+        self.assertEqual(r.data["monthly_total"], "60.00")   # 45 + 15
+
+
+class SportAddonTests(Template116Tests):
+    """CANAL+ SUPER SPORT tylko jako dodatek do Magenta TV M albo L."""
+
+    def offer(self, *names):
+        lead = self.make_lead(owner=self.agent1, phone="555300177")
+        lines = [{"product": Product.objects.get(name=n).id, "quantity": 1, "term_months": 24, "promo": True} for n in names]
+        return self.api(self.agent1).post("/api/offers/", {"lead": lead.id, "lines": lines, "client_email": "k@example.com",
+                                                          "next_contact_at": (timezone.now() + timedelta(days=1)).isoformat()},
+                                          format="json")
+
+    def test_addon_alone_or_with_tv_s_is_rejected(self):
+        self.assertEqual(self.offer("Magenta TV dodatek CANAL+ SUPER SPORT").status_code, 400)
+        self.assertEqual(self.offer("Magenta TV S", "Magenta TV dodatek CANAL+ SUPER SPORT").status_code, 400)
+
+    def test_addon_with_tv_l_is_total_of_both(self):
+        r = self.offer("Magenta TV L", "Magenta TV dodatek CANAL+ SUPER SPORT")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Offer.objects.get().monthly_total, Decimal("137.96"))   # 74,07 + 63,89

@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Praca w tle: co 2 sekundy pyta CRM, czy jest numer do wybrania. Jeśli tak – wybiera go
+ * Praca w tle: co chwilę pyta CRM, czy jest numer do wybrania (gdy agent pracuje w CRM – co 0,7 s,
+ * inaczej co 2–3 s; tempo podaje CRM w nagłówku X-Poll-Ms). Jeśli tak – wybiera go
  * (TelecomManager.placeCall), czeka na wpis w rejestrze połączeń i odsyła do CRM, czy klient
  * odebrał i ile trwała rozmowa.
  */
@@ -86,6 +87,7 @@ public class DialerService extends Service {
     private void loop() {
         String base = Api.server(this), token = Api.token(this);
         int errors = 0;
+        long pause = 2000;
         while (running) {
             try {
                 // ?sms=1 tylko ze zgodą na SMS-y: wtedy CRM może zlecić SMS z przypomnieniem
@@ -94,6 +96,8 @@ public class DialerService extends Service {
                 String query = "?rec=" + (CallRecorder.ready(this) ? "1" : "0") + "&v=" + BuildConfig.VERSION_NAME
                         + (canSms ? "&sms=1" : "");
                 Api.Result r = Api.request("GET", base + "/api/dialer/poll/" + query, token, null);
+                // CRM mówi, jak często pytać: agent właśnie pracuje = szybko (numer wybiera się od razu)
+                pause = r.pollMs > 0 ? Math.max(500, Math.min(10000, r.pollMs)) : 2000;
                 if (r.status == 200) {
                     errors = 0;
                     if ("sms".equals(r.json.optString("type"))) handleSms(base, token, r.json);
@@ -111,7 +115,7 @@ public class DialerService extends Service {
                 } else {
                     setState("CRM odpowiada błędem " + r.status);
                 }
-                Thread.sleep(2000);
+                Thread.sleep(pause);
             } catch (InterruptedException e) {
                 break;
             } catch (Exception e) {
@@ -138,7 +142,8 @@ public class DialerService extends Service {
         tm.placeCall(Uri.fromParts("tel", phone, null), new Bundle());
         // Nagrywanie (gdy manager włączył je w CRM, a na telefonie jest włączone): od wybrania numeru do końca rozmowy
         boolean recording = false;
-        if (job.optBoolean("record", false) && CallRecorder.ready(this)) {
+        boolean record = job.optBoolean("record", false);
+        if (record && CallRecorder.ready(this)) {
             Thread.sleep(800);   // system zaczyna połączenie
             recording = CallRecorder.start(getApplicationContext(), id);
             if (recording) setState("Dzwonię (nagrywam): " + (name.isEmpty() ? phone : name));
@@ -148,21 +153,36 @@ public class DialerService extends Service {
         long deadline = placedAt + 4 * 60 * 60 * 1000L;
         try {
             boolean endAsked = false;
+            int round = 0;
             while (running && System.currentTimeMillis() < deadline) {
-                Thread.sleep(2000);
-                // agent kliknął w CRM „Rozłącz” (np. poczta głosowa)
-                if (!endAsked && hangupAsked(base, token, id)) { endAsked = true; endCall(); }
+                // co 0,7 s: koniec rozmowy widać w CRM od razu (rejestr połączeń sprawdzamy na telefonie)
+                Thread.sleep(700);
+                round++;
+                // agent kliknął w CRM „Rozłącz” (np. poczta głosowa): przez pierwsze 1,5 minuty pytamy co 0,7 s,
+                // potem co ok. 2 s (długa rozmowa nie musi tak często pytać)
+                boolean askNow = System.currentTimeMillis() - placedAt < 90000 || round % 3 == 0;
+                if (!endAsked && askNow && hangupAsked(base, token, id)) { endAsked = true; endCall(); }
                 long[] entry = findCall(placedAt);
                 if (entry != null) {
                     long seconds = entry[0];
+                    File part = null;
                     if (recording) {
-                        File part = CallRecorder.stop();
+                        part = CallRecorder.stop();
                         recording = false;
-                        if (seconds > 0) CallRecorder.finish(part, id, seconds);
-                        else if (part != null) part.delete();   // nie odebrał – nagranie sygnału nikomu niepotrzebne
                     }
                     finish(base, token, id, seconds > 0, seconds);
                     setState(seconds > 0 ? "Rozmowa: " + (seconds / 60) + " min " + (seconds % 60) + " s" : "Nie odebrał");
+                    if (seconds <= 0) {
+                        if (part != null) part.delete();   // nie odebrał – nagranie sygnału nikomu niepotrzebne
+                    } else if (record) {
+                        // najpierw nagranie z aplikacji Telefon (obie strony, także przez słuchawki), inaczej nasze z mikrofonu
+                        File fromPhone = PhoneRecordings.take(getApplicationContext(), placedAt, CallRecorder.dir(this), id, seconds, 12000);
+                        if (fromPhone != null) {
+                            if (part != null) part.delete();
+                        } else if (part != null) {
+                            CallRecorder.finish(part, id, seconds);
+                        }
+                    }
                     if (seconds > 0) uploadPending(base, token);
                     return;
                 }

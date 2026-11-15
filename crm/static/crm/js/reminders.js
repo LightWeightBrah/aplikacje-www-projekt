@@ -243,6 +243,9 @@ CRM.initReminders = function initReminders() {
     el.querySelector(".rem-kind").textContent = soft ? (new Date(iso).getTime() < now ? "Czas na ponowną próbę" : "Zaraz ponowna próba") : late ? "Zaległe oddzwonienie" : "Zaraz oddzwonienie";
     el.querySelector(".rem-icon").innerHTML = late ? ICON_ALERT : ICON_PHONE;
   }
+  /* Bez dźwięku i bez czerwieni: ponowna próba po „Nie odebrał” (status „new”) i „słabe” oddzwonienie – klient
+     tylko rzucił „proszę zadzwonić później” (nie rozmawialiśmy o ofercie), a w umówionym terminie nie odebrał */
+  const isSoft = (l) => l.status === "new" || (l.status === "callback" && !!l.callback_weak && (l.missed_calls || 0) > 0);
   // Klient ma już ofertę, a potem umówił oddzwonienie: zielona plakietka obok „Do oddzwonienia”
   const offerChip = (l) => l.last_offer_at && l.status !== "offer"
     ? `<span class="chip rem-chip" style="--c:#22c55e" title="${esc([l.last_offer_name, l.last_offer_monthly ? CRM.money(l.last_offer_monthly) + "/mies." : ""].filter(Boolean).join(" · "))}">Oferta wysłana ${esc(dm(l.last_offer_at))}, ${esc(hhmm(l.last_offer_at))}</span>` : "";
@@ -254,7 +257,7 @@ CRM.initReminders = function initReminders() {
     el.className = "reminder";
     el.dataset.lead = l.id;
     el.dataset.iso = l.next_contact_at;
-    if (l.status === "new") el.dataset.soft = "1";
+    if (isSoft(l)) el.dataset.soft = "1";
     const st = statusInfo(l.status);
     if (st) el.dataset.color = st[1];
     el.setAttribute("role", "alert");
@@ -306,10 +309,10 @@ CRM.initReminders = function initReminders() {
   function showFresh(fresh, now) {
     if (!fresh.length) return;
     // ponowna próba po „Nie odebrał” (status „new”) to automat, a nie termin z klientem: karta bez dźwięku
-    const loud = fresh.filter((l) => l.status !== "new");
+    const loud = fresh.filter((l) => !isSoft(l));
     if (loud.length) beep();
     if (fresh.length > MAX_CARDS) {   // dużo naraz (np. po zalogowaniu): jedna zbiorcza karta
-      const late = fresh.filter((l) => dueMs(l) < now && l.status !== "new").length;
+      const late = fresh.filter((l) => dueMs(l) < now && !isSoft(l)).length;
       // ile z nich przepisano od innych agentów i od kogo („3 od Jan Kowalski”)
       const from = {};
       fresh.filter((l) => l.transferred_from).forEach((l) => { from[l.transferred_from] = (from[l.transferred_from] || 0) + 1; });
@@ -321,9 +324,9 @@ CRM.initReminders = function initReminders() {
     }
     fresh.forEach((l) => {
       box.appendChild(leadCard(l, now));
-      if (l.status === "new") return;   // ponowna próba: bez powiadomienia systemowego
+      if (isSoft(l)) return;   // ponowna próba: bez powiadomienia systemowego
       const late = dueMs(l) < now;
-      const kind = l.status === "new" ? (late ? "Czas na ponowną próbę" : "Zaraz ponowna próba") : late ? "Zaległe oddzwonienie" : "Zaraz oddzwonienie";
+      const kind = isSoft(l) ? (late ? "Czas na ponowną próbę" : "Zaraz ponowna próba") : late ? "Zaległe oddzwonienie" : "Zaraz oddzwonienie";
       browserNotify(l.transferred_from ? `Przepisany od ${l.transferred_from} · ${kind}` : kind,
         who(l) + " – " + relText(l.next_contact_at, now), "/crm/queue/?lead=" + l.id, "leadcrm-" + keyOf(l));
     });

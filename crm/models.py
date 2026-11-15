@@ -28,6 +28,11 @@ class Product(models.Model):
         "każdy kolejny numer (zł)", max_digits=10, decimal_places=2, default=0,
         validators=[MinValueValidator(0)],
     )
+    # Tańsza cena kolejnego numeru do wyboru w ofercie (wzornik 11.6: 25 zł albo 15 zł). Puste = tylko extra_price.
+    extra_price_low = models.DecimalField(
+        "kolejny numer – tańsza opcja (zł)", max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(0)],
+    )
     # Punkty oferty, po jednym w linii (trafiają do treści oferty dla klienta)
     features = models.TextField("co zawiera (punkty oferty)", blank=True)
     # Promocja tej taryfy. Puste pola = ustawienia z „Ustawienia i oferty” (np. „6 miesięcy gratis”).
@@ -79,14 +84,32 @@ class Product(models.Model):
         option = int(option or 0)
         return choices[option] if 0 <= option < len(choices) else choices[0]
 
-    def monthly_total(self, quantity=1, promo=False, option=0):
+    def extra_for(self, low=False):
+        """Cena każdego kolejnego numeru: zwykła albo tańsza opcja (gdy taryfa ją ma i agent ją wybrał)."""
+        if low and self.extra_price and self.extra_price_low is not None:
+            return self.extra_price_low
+        return self.extra_price
+
+    def monthly_total(self, quantity=1, promo=False, option=0, low=False):
         """Wartość miesięczna: pierwszy numer (z promocją albo bez) + kolejne numery po extra_price."""
         quantity = max(int(quantity or 1), 1)
         choice = self.promo_choice(option) if promo else None
         first = choice["price"] if choice else self.price
         if self.extra_price:
-            return first + (quantity - 1) * self.extra_price
+            return first + (quantity - 1) * self.extra_for(low)
         return first * quantity
+
+    def promo_months_total(self, quantity=1, option=0, low=False):
+        """Opłata miesięczna w miesiącach promocji. Taryfa komórkowa: promocja dotyczy tylko numeru głównego
+        (pierwszego), kolejne numery płacą od początku (wzornik 11.6); inne usługi: cena promocyjna × ilość."""
+        from decimal import Decimal
+
+        quantity = max(int(quantity or 1), 1)
+        choice = self.promo_choice(option)
+        month_price = choice["month_price"] if choice else Decimal("0")
+        if self.extra_price:
+            return month_price + (quantity - 1) * self.extra_for(low)
+        return month_price * quantity
 
     class Meta:
         verbose_name = "Produkt"
@@ -243,6 +266,9 @@ class Lead(models.Model):
     client_comment_at = models.DateTimeField("informacje zmienione", null=True, blank=True)
     # Czy klient wie, skąd dzwonimy (przedstawiliśmy ofertę T-Mobile), czy tylko umówiliśmy termin
     knows_caller = models.BooleanField("wie, skąd dzwonimy", default=False)
+    # „Słabe” oddzwonienie: klient tylko rzucił „proszę zadzwonić później” (krótka rozmowa, bez oferty),
+    # a w umówionym terminie nie odebrał – wraca jak zwykła ponowna próba (ustawia CRM sam)
+    callback_weak = models.BooleanField("oddzwonienie bez rozmowy o ofercie", default=False)
     status = models.CharField(
         max_length=20,
         choices=Status.choices,
@@ -609,7 +635,7 @@ class OfferConfig(models.Model):
     promo_label = models.CharField("nazwa promocji", max_length=80, blank=True, default="6 miesięcy gratis")
     greeting = models.TextField(
         "początek oferty", blank=True,
-        default="Szanowni Państwo,\n\nnawiązując do naszej rozmowy, przesyłam propozycję przeniesienia usług do sieci T-Mobile, dopasowaną do Państwa potrzeb.",
+        default="Szanowni Państwo,\n\ndziękuję za poświęcony czas i zainteresowanie naszą ofertą. Przesyłam propozycję przeniesienia usług do sieci T-Mobile, przygotowaną specjalnie dla Państwa.",
     )
     closing = models.TextField("zakończenie oferty", blank=True, default="W razie pytań zapraszam do kontaktu.")
     signature = models.CharField("podpis pod ofertą", max_length=120, blank=True, default="Zespół Ofert T-Mobile")

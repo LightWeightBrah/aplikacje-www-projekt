@@ -57,7 +57,10 @@
   const CLOSED = ["won", "lost", "do_not_call", "unreachable"];
   const DUE_SOON_MS = 2 * 60000;
 
-  const segOf = (l) => (["offer", "interested"].includes(l.status) ? "offer" : l.status === "callback" ? "callback"
+  /* „Słabe” oddzwonienie: klient tylko rzucił „proszę zadzwonić później” (krótka rozmowa, bez oferty – ocenia CRM),
+     a potem nie odebrał – stoi razem z „Nie odebrali” (ponowna próba w inny dzień), a nie jak umówiony kontakt */
+  const weakCallback = (l) => l.status === "callback" && !!l.callback_weak && (l.missed_calls || 0) > 0;
+  const segOf = (l) => (["offer", "interested"].includes(l.status) ? "offer" : l.status === "callback" ? (weakCallback(l) ? "retry" : "callback")
     : l.status === "new" ? (l.attempts_count ? "retry" : "new") : "closed");
   const p2 = (n) => String(n).padStart(2, "0");
   const hhmm = (iso) => { const d = new Date(iso); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
@@ -167,7 +170,8 @@
       <button type="button" class="w-sms-open" data-id="${s.lead}"><span class="wi-top"><strong>${esc(s.name)}</strong><span class="wi-when">${esc(dayShort(s.received_at))} ${hhmm(s.received_at)}</span></span>
       <span class="wi-out">${SMS_KIND[s.kind] || "SMS"}</span>
       <span class="wi-sub w-sms-text">${esc(s.text)}</span></button>
-      ${s.email ? `<button type="button" class="btn-mini" data-sms-mail="${s.lead}" data-mail="${esc(s.email)}">Zapisz e-mail ${esc(s.email)} w karcie</button>` : ""}</div>`).join("");
+      ${s.email ? `<button type="button" class="btn-mini" data-sms-mail="${s.lead}" data-mail="${esc(s.email)}">Zapisz e-mail ${esc(s.email)} w karcie</button>` : ""}
+      ${s.number ? `<button type="button" class="btn-mini" data-sms-number="${s.lead}" data-number="${esc(s.number)}" title="Np. numer do osoby, która decyduje – nowy kontakt z polecenia tego klienta">+ Dodaj numer ${esc(s.number)} jako nowy kontakt</button>` : ""}</div>`).join("");
   }
   async function loadSms() {
     try {
@@ -334,7 +338,7 @@
     dialerPoll = setInterval(async () => {
       await loadDialer(); n++;
       const c = dialer.call;
-      if (!c || c.state === "done" || c.state === "cancelled" || n > 600) {
+      if (!c || c.state === "done" || c.state === "cancelled" || n > 1200) {
         clearInterval(dialerPoll);
         if (c && c.state === "done") {
           const talk = `${Math.floor((c.duration_seconds || 0) / 60)} min ${(c.duration_seconds || 0) % 60} s`;
@@ -345,14 +349,14 @@
           loadSummary();
         }
       }
-    }, 2000);
+    }, 1000);   // w trakcie połączenia co sekundę: koniec rozmowy i „Rozłączono” widać od razu
   }
   async function hangUp() {
     const r = await jsonReq("/api/dialer/hangup/", "POST", {});
     if (r.error) { toast(r.error, true); return; }
     if (dialer.call) dialer.call.hangup = true;
     renderDialbar();
-    setCallState("Rozłączam… (telefon zakończy połączenie za 1–2 sekundy)");
+    setCallState("Rozłączam… (telefon zakończy połączenie za chwilę)");
   }
   document.addEventListener("crm:dialer", loadDialer);
   const setCallState = (html) => { const el = $("call-state"); if (el) el.innerHTML = html; };
@@ -465,6 +469,9 @@
       const o = lastOffer(d);
       head = o ? "Umówione oddzwonienie – klient ma już ofertę" : "Umówione oddzwonienie";
       desc = o ? `${offerLine(o)}` : d.knows_caller ? "Klient <b>wie, że dzwonimy z ofertą T-Mobile</b>." : "<b>Nie mówiliśmy jeszcze, skąd dzwonimy</b> – zacznij od przedstawienia się.";
+    } else if (s === "retry" && weakCallback(d)) {
+      head = `Ponowna próba – prosił o telefon później, potem nie odebrał ${d.missed_calls}×`;
+      desc = "Poprzednio tylko poprosił, żeby zadzwonić później – przypomnij, w jakiej sprawie dzwonisz.";
     } else if (s === "retry") {
       head = `Ponowna próba – nie odebrał ${d.owner_no_answers || d.attempts_count}×`;
       desc = "Jeszcze z nim nie rozmawialiśmy.";
@@ -831,13 +838,25 @@
   const freePromo = (p) => { const l = p ? promosOf(p) : []; return l.length > 0 && l.every((x) => x.after === Number(p.price) && x.price < Number(p.price)); };
   const linePromo = (sel) => (!!sel.promo || freePromo(planOf(sel))) && hasPromo(planOf(sel));
   const lineOption = (sel) => { const l = promosOf(planOf(sel)); return linePromo(sel) && sel.option < l.length ? sel.option || 0 : 0; };
+  /* Cena kolejnego numeru wynika z taryfy, bez wybierania: S–VIP +25 zł (Kontrakt Dodatkowy),
+     JUMP proFirma XS +15 zł. Tańsze numery do S–VIP = osobna usługa „JUMP proFirma XS” w zestawie. */
+  const lineLow = () => false;
   const chipPrice = (sel, p) => (sel.promo || freePromo(p)) && hasPromo(p) ? promoOf(p, sel.option).after : Number(p.price);
   // światłowód i np. JUMP są wg materiałów na 24 miesiące: CRM sam ustawia 24, 36 da się kliknąć, ale widać podpowiedź
   const only24 = (p) => !!p && (kindOf(p) === "fiber" || /umowa na 24 miesiące/i.test(p.features || ""));
   const speedOf = (p) => { const m = (p.features || "").match(/(\d+)\s*Mb\/s/i); return m ? m[1] + " Mb/s" : ""; };
   /* Kafelki wybranej grupy: przy światłowodzie jeden kafelek na wariant (M/L/VIP) w wybranym rodzaju budynku */
+  /* CANAL+ SUPER SPORT to dodatek do Magenta TV M albo L (regulamin T-Mobile dla firm: 63,89 zł netto ponad cenę
+     pakietu, w promocji 6 miesięcy gratis) – nie osobny kafelek, tylko kwadracik przy pakiecie M / L */
+  const SPORT_RE = /canal\+?\s*super\s*sport/i;
+  const isSport = (p) => !!p && SPORT_RE.test(p.name);
+  const sportPlan = () => plans.find(isSport);
+  const sportAllowed = (p) => !!p && !isSport(p) && kindOf(p) === "tv" && ["M", "L"].includes(chipName(p).toUpperCase());
+  const lineSport = (sel) => !!sel.sport && !!sportPlan() && sportAllowed(planOf(sel));
+  // okres umowy: 36 miesięcy (albo domyślny z ustawień), chyba że usługa jest tylko na 24 albo agent sam wybrał
+  const fitTerm = (sel) => { const p = planOf(sel); if (only24(p)) sel.term = 24; else if (!sel.termSet) sel.term = Number(config.default_term) || 36; };
   function plansOf(kind, home) {
-    const list = plans.filter((p) => kindOf(p) === kind), seen = new Map();
+    const list = plans.filter((p) => kindOf(p) === kind && !isSport(p)), seen = new Map();
     list.forEach((p) => {
       const key = baseOf(p), h = homeOf(p), had = seen.get(key);
       if (!had || (h === home && homeOf(had) !== home)) seen.set(key, p);
@@ -872,6 +891,7 @@
       <div class="w-field"><span>Taryfa</span><div class="w-chips" id="f-plans">${planChips(sel)}</div></div>
       <p class="w-fiber-note" id="f-fiber-note" ${sel.kind === "fiber" ? "" : "hidden"}>Prędkość jest taka sama w bloku i w domu – różni się tylko cena (dom +10 zł).</p>
       <button type="button" class="w-pinfo-btn" id="f-pinfo" title="Otwiera okno z pełną informacją o tej taryfie (także lista kanałów TV z wyszukiwarką)">${INFO_ICON}<span>Co zawiera <b id="f-pinfo-name"></b> i informacje dla agenta</span><span class="w-pinfo-go">Pokaż ›</span></button>
+      <label class="w-check" id="f-sport-row" ${sportAllowed(planOf(sel)) && sportPlan() ? "" : "hidden"}><input type="checkbox" id="f-sport" ${sel.sport ? "checked" : ""}> Z dodatkiem <b>CANAL+ SUPER SPORT</b> <span class="muted" id="f-sport-price"></span></label>
       <div class="w-field" id="f-promo-row"><span>Promocja</span><div class="w-toggle w-promos" id="f-promos">${promoButtons(sel)}</div></div>
       <div class="w-row">
         <div class="w-field"><span id="f-qty-label">Liczba numerów</span><div class="w-qty"><button type="button" data-qty="-1" aria-label="Mniej">−</button><input id="f-qty" type="number" min="1" max="500" value="${sel.quantity}" inputmode="numeric"><button type="button" data-qty="1" aria-label="Więcej">+</button></div></div>
@@ -889,15 +909,25 @@
     if (!p) return null;
     const promo = linePromo(sel), pr = promoOf(p, lineOption(sel));
     const first = promo ? pr.after : Number(p.price);
-    const extra = Number(p.extra_price || 0), q = Math.max(1, sel.quantity || 1);
-    const monthly = extra ? first + (q - 1) * extra : first * q;
+    const q = Math.max(1, sel.quantity || 1), low = lineLow(sel);
+    const extra = low ? Number(p.extra_price_low) : Number(p.extra_price || 0);
+    const perNumber = Number(p.extra_price || 0) > 0;   // komórkowe liczą numery; światłowód i TV – sztuki
+    const monthly = perNumber ? first + (q - 1) * extra : first * q;
     const mult = Number(sel.term === 24 ? config.commission_24 : config.commission_36) || 0;
-    const perNumber = extra > 0;   // komórkowe liczą numery; światłowód i TV – sztuki
-    // jak we wzorniku: przy promocji średni koszt w całym okresie umowy (np. 6 miesięcy po 0 zł, 12 po 50 zł)
+    // jak we wzorniku: przy promocji średni koszt w całym okresie umowy (np. 6 miesięcy po 0 zł, 12 po 10 zł)
     const months = promo && pr.months > 0 && pr.months < sel.term ? pr.months : 0;
-    const start = months ? pr.price * q : null;   // opłata w miesiącach promocji
+    // opłata w miesiącach promocji: przy numerach gratis jest tylko numer główny, kolejne płacą od początku (wzornik 11.6)
+    const start = months ? (perNumber ? pr.price + (q - 1) * extra : pr.price * q) : null;
     const average = months ? (start * months + monthly * (sel.term - months)) / sel.term : null;
-    return { p, monthly, commission: monthly * mult, perNumber, average, months, start, promo, label: pr.label };
+    const out = { p, monthly, commission: monthly * mult, perNumber, average, months, start, promo, label: pr.label, extra, low, firstPrice: first };
+    if (lineSport(sel)) {   // pakiet TV + dodatek CANAL+ SUPER SPORT liczone razem
+      const s = calcPlan({ product: sportPlan().id, quantity: q, term: sel.term, promo: true, option: 0 });
+      out.sport = s;
+      out.monthly += s.monthly; out.commission += s.commission;
+      if (out.average != null || s.average != null) out.average = (average != null ? average : monthly) + (s.average != null ? s.average : s.monthly);
+      if (start != null && s.start != null && s.months === months) out.start = start + s.start;
+    }
+    return out;
   }
   function basketTotals() {
     const cs = form.basket.map(calcPlan).filter(Boolean);
@@ -905,7 +935,7 @@
     const average = cs.some((c) => c.average != null) ? cs.reduce((s, c) => s + (c.average != null ? c.average : c.monthly), 0) : null;
     return { cs, monthly, commission, average };
   }
-  const lineLabel = (sel) => { const p = planOf(sel); return p ? `${p.name}${sel.quantity > 1 ? " ×" + sel.quantity : ""}` : "?"; };
+  const lineLabel = (sel) => { const p = planOf(sel); return p ? `${p.name}${lineSport(sel) ? " + CANAL+ SUPER SPORT" : ""}${sel.quantity > 1 ? " ×" + sel.quantity : ""}` : "?"; };
   function paintBasket() {
     const el = $("f-basket"); if (!el) return;
     const used = new Set(form.basket.map((l) => l.kind));
@@ -923,7 +953,7 @@
         <ul class="w-blines">${t.cs.map((x, i) => `<li>${esc(lineLabel(form.basket[i]))}: ${money(x.monthly)}${x.start != null ? ` <span>(${money(x.start)} przez ${x.months} mies.)</span>` : ""}</li>`).join("")}</ul></div>
         <div class="comm"><span>Twoja prowizja przy sprzedaży (ok.)</span><br><b>${money(t.commission)}</b></div>`;
     } else {
-      el.innerHTML = c ? `<div><span>${c.perNumber ? "Zobowiązanie miesięczne" : "Opłata miesięczna"} (netto)</span><br><b>${money(c.monthly)}</b>${form.plan.quantity > 1 && c.perNumber ? ` <span>(${money(c.monthly / form.plan.quantity)} za numer)</span>` : ""}${c.start ? `<br><span>${money(c.start)} przez pierwsze ${c.months} mies., potem ${money(c.monthly)}</span>` : ""}${c.average != null ? `<br><span>średnio ${money(c.average)} w ${form.plan.term} mies.</span>` : ""}</div>
+      el.innerHTML = c ? `<div><span>${c.perNumber ? "Zobowiązanie miesięczne" : "Opłata miesięczna"} (netto)</span><br><b>${money(c.monthly)}</b>${form.plan.quantity > 1 && c.perNumber ? ` <span>(pierwszy ${money(c.firstPrice)}, kolejne po ${money(c.extra)})</span>` : ""}${c.start != null ? `<br><span>${money(c.start)} przez pierwsze ${c.months} mies., potem ${money(c.monthly)}</span>` : ""}${c.average != null ? `<br><span>średnio ${money(c.average)} w ${form.plan.term} mies.</span>` : ""}${c.sport ? `<br><span>w tym CANAL+ SUPER SPORT: ${money(c.sport.monthly)}</span>` : ""}</div>
       <div class="comm"><span>Twoja prowizja przy sprzedaży (ok.)</span><br><b>${money(c.commission)}</b></div>` : `<span>Wybierz taryfę.</span>`;
     }
     document.querySelectorAll("#f-plans [data-plan]").forEach((b) => { const p = plans.find((x) => x.id === Number(b.dataset.plan)); b.setAttribute("aria-pressed", String(Number(b.dataset.plan) === form.plan.product)); b.querySelector("small").textContent = money(chipPrice(form.plan, p)); });
@@ -936,6 +966,12 @@
       const ql = $("f-qty-label"); if (ql) ql.textContent = c.perNumber ? "Liczba numerów" : "Ilość";
       // promocje zależą od taryfy (TV nie ma żadnej, światłowód ma kilka)
       const pb = $("f-promos"); if (pb) pb.innerHTML = promoButtons(form.plan);
+      const sr = $("f-sport-row"), sp = sportPlan();
+      if (sr) {
+        sr.hidden = !sp || !sportAllowed(c.p);
+        const pp = $("f-sport-price"); if (pp && sp) pp.textContent = `(+${money(sp.price)} netto za pakiet, przez pierwsze 6 mies. gratis)`;
+        const cb = $("f-sport"); if (cb) cb.checked = lineSport(form.plan);
+      }
       const info = $("f-pinfo-name");
       if (info) info.textContent = c.p.name;
     }
@@ -950,7 +986,9 @@
   function newLine(kind) {
     const list = plansOf(kind, "blok"), m = list.find((p) => chipName(p) === "M") || list[0] || plans[0] || {};
     // światłowód ma umowę na 24 miesiące (regulamin T-Mobile), reszta – domyślny okres z ustawień
-    return { product: m.id, quantity: 1, term: kind === "fiber" ? 24 : Number(config.default_term) || 36, promo: false, option: 0, kind, home: "blok" };
+    const line = { product: m.id, quantity: 1, term: 36, promo: false, option: 0, low: false, sport: false, kind, home: "blok" };
+    fitTerm(line);
+    return line;
   }
   function renderPicker() {
     const box = $("f-picker"); if (!box) return;
@@ -960,20 +998,23 @@
   }
   function wirePicker() {
     const box = $("f-plans");
-    if (box) box.addEventListener("click", (e) => { const b = e.target.closest("[data-plan]"); if (b) { form.plan.product = Number(b.dataset.plan); if (only24(planOf(form.plan))) form.plan.term = 24; paintSum(); } });
+    if (box) box.addEventListener("click", (e) => { const b = e.target.closest("[data-plan]"); if (b) { form.plan.product = Number(b.dataset.plan); fitTerm(form.plan); paintSum(); } });
     /* Zmiana grupy albo rodzaju budynku: ta sama taryfa (np. „L”) w nowym wariancie, inaczej pierwsza z grupy */
     const pick = () => {
       const old = planOf(form.plan), list = plansOf(form.plan.kind, form.plan.home);
       const same = old && list.find((p) => chipName(p) === chipName(old));
       const m = same || list.find((p) => chipName(p) === "M") || list[0];
       if (m) form.plan.product = m.id;
+      fitTerm(form.plan);
       if (box) box.innerHTML = planChips(form.plan);
       paintSum();
     };
-    // światłowód: umowa tylko na 24 miesiące (regulamin T-Mobile)
-    document.querySelectorAll("#f-kind [data-kind]").forEach((b) => b.addEventListener("click", () => { form.plan.kind = b.dataset.kind; if (b.dataset.kind === "fiber") form.plan.term = 24; pick(); }));
+    // światłowód: umowa tylko na 24 miesiące (regulamin T-Mobile); po powrocie do numerów / TV znowu 36
+    document.querySelectorAll("#f-kind [data-kind]").forEach((b) => b.addEventListener("click", () => { form.plan.kind = b.dataset.kind; pick(); }));
     document.querySelectorAll("#f-home [data-home]").forEach((b) => b.addEventListener("click", () => { form.plan.home = b.dataset.home; pick(); }));
-    document.querySelectorAll("#f-term [data-term]").forEach((b) => b.addEventListener("click", () => { form.plan.term = Number(b.dataset.term); paintSum(); }));
+    document.querySelectorAll("#f-term [data-term]").forEach((b) => b.addEventListener("click", () => { form.plan.term = Number(b.dataset.term); form.plan.termSet = true; paintSum(); }));
+    const sportBox = $("f-sport");
+    if (sportBox) sportBox.addEventListener("change", () => { form.plan.sport = sportBox.checked; paintSum(); });
     const q = $("f-qty");
     if (q) {
       q.addEventListener("input", () => { form.plan.quantity = Math.max(1, Math.min(500, parseInt(q.value, 10) || 1)); paintSum(); });
@@ -1008,8 +1049,9 @@
     const find = (id, name) => plans.find((x) => x.id === id || x.name === name);
     if (o) {   // ostatnia oferta (także zestaw kilku usług) – agent zwykle sprzedaje to, co wysłał
       const lines = (o.offer.lines && o.offer.lines.length ? o.offer.lines : [o.offer])
-        .map((l) => { const p = find(l.product, l.product_name); return p && { product: p.id, quantity: l.quantity, term: l.term_months, promo: !!l.promo, option: Number(l.option) || 0 }; })
-        .filter(Boolean);
+        .map((l) => { const p = find(l.product, l.product_name); return p && { product: p.id, quantity: l.quantity, term: l.term_months, termSet: true, promo: !!l.promo, option: Number(l.option) || 0, low: !!l.low, sport: false }; })
+        .filter(Boolean)
+        .reduce((acc, l) => { const last = acc[acc.length - 1]; if (isSport(planOf(l))) { if (last && sportAllowed(planOf(last))) last.sport = true; } else acc.push(l); return acc; }, []);
       if (lines.length) return lines;
     }
     return [newLine("mobile")];
@@ -1021,11 +1063,14 @@
       const c = calcPlan(sel); if (!c) return;
       if (i) out.push("", "-".repeat(30), "");
       out.push(`Oferta: ${c.p.name}`, `${c.perNumber ? "Liczba numerów" : "Ilość"}: ${sel.quantity}`, `Okres umowy: ${sel.term} miesięcy`);
-      if (c.promo && c.label) out.push(`Promocja: ${c.label}`);
-      out.push(`${c.perNumber ? "Zobowiązanie miesięczne" : "Opłata miesięczna"}: ${money(c.monthly)} netto`);
-      if (c.start) out.push(`Przez pierwsze ${c.months} miesięcy: ${money(c.start)} netto miesięcznie, od ${c.months + 1}. miesiąca: ${money(c.monthly)} netto`);
+      if (c.promo && c.label) out.push(`Promocja: ${c.label}${c.perNumber && sel.quantity > 1 && c.start != null ? " – dotyczy numeru głównego (pierwszego), pozostałe numery płatne od początku" : ""}`);
+      if (c.perNumber && c.start != null) out.push(`Opłata miesięczna przez pierwsze ${c.months} miesięcy: ${money(c.start)} netto`);
+      out.push(`${c.perNumber ? "Zobowiązanie miesięczne" : "Opłata miesięczna"}${c.perNumber && c.start != null ? ` (od ${c.months + 1}. miesiąca)` : ""}: ${money(c.monthly)} netto`);
+      if (c.perNumber && sel.quantity > 1) out.push(`Pierwszy numer: ${money(c.firstPrice)} netto`, `Każdy kolejny numer: ${money(c.extra)} netto`);
+      if (!c.perNumber && c.start != null) out.push(`Przez pierwsze ${c.months} miesięcy: ${money(c.start)} netto miesięcznie, od ${c.months + 1}. miesiąca: ${money(c.monthly)} netto`);
       if (c.average != null) out.push(`Średni miesięczny koszt w okresie ${sel.term} miesięcy: ${money(c.average)} netto`);
       if (c.p.features) out.push("", ...c.p.features.split("\n").filter(Boolean).map((f) => "• " + f));
+      if (c.sport) out.push("", `+ dodatek CANAL+ SUPER SPORT: ${money(c.sport.start || 0)} przez pierwsze ${c.sport.months} mies., potem ${money(c.sport.monthly)} netto`);
     });
     if (form.basket.length > 1) {
       const t = basketTotals();
@@ -1034,7 +1079,11 @@
     }
     return out.join("\n");
   }
-  const basketLines = () => form.basket.filter((l) => planOf(l)).map((l) => ({ product: l.product, quantity: l.quantity, term_months: l.term, promo: linePromo(l), option: lineOption(l) }));
+  // dodatek CANAL+ SUPER SPORT idzie do serwera jako osobna pozycja zaraz po pakiecie TV (osobna sekcja w ofercie)
+  const basketLines = () => form.basket.filter((l) => planOf(l)).flatMap((l) => [
+    { product: l.product, quantity: l.quantity, term_months: l.term, promo: linePromo(l), option: lineOption(l), low: lineLow(l) },
+    ...(lineSport(l) ? [{ product: sportPlan().id, quantity: l.quantity, term_months: l.term, promo: true, option: 0, low: false }] : []),
+  ]);
 
   /* ---------- informacje o produktach i kanały TV: okno „Produkty i kanały TV” ---------- */
   /* Szukanie bez względu na wielkość liter, polskie znaki i spacje: „tvp1” = „TVP 1”, „polsat sport” = „Polsat Sport” */
@@ -1490,6 +1539,7 @@
     const again = saved && saved.rescheduled_to ? ` · następny kontakt ${esc(when(saved.rescheduled_to))}` : "";
     showUndo(saved, leadId, `<b>Zapisano:</b> ${esc(OUT_LABEL[saved.outcome] || "")} · ${esc(name)}${again}`);
     if (CRM.refreshReminders) CRM.refreshReminders();
+    if (CRM.refreshPhone) CRM.refreshPhone();   // karta „Rozmowa z klientem” tego klienta znika od razu
     // „Zapisz i dalej”: od razu następny klient, a listy po lewej i panel „Dziś” odświeżają się w tle
     if (goNext) { await nextClient(true, saved && saved.next); refreshAll(); armAutoDial(); return; }
     await refreshAll();
@@ -1560,6 +1610,13 @@
       if (current && current.id === Number(mail.dataset.smsMail)) { current.email = mail.dataset.mail; renderCard(); }
       return;
     }
+    const num = t.closest("[data-sms-number]");
+    if (num) {   // np. „numer do teścia, który się tym zajmuje” – nowy kontakt z polecenia tego klienta
+      const s = (smsList || []).find((x) => x.lead === Number(num.dataset.smsNumber) && x.number === num.dataset.number);
+      await openLead(Number(num.dataset.smsNumber));
+      openContact({ phone: num.dataset.number, ref: true, company: s ? s.company : "", note: s ? `Numer z SMS-a od ${s.name}: „${s.text}”`.slice(0, 1000) : "" });
+      return;
+    }
     if (t.closest("#call-btn")) { callNow(); return; }
     if (t.closest("#hangup-btn, #db-hangup")) { hangUp(); return; }
     const out = t.closest("[data-out]"); if (out) { pick(out.dataset.out); return; }
@@ -1613,7 +1670,9 @@
     $("nc-error").hidden = true;
     const ref = current && !tourDemo ? current : null;
     $("nc-ref-row").hidden = !ref;
-    $("nc-ref").checked = !!ref && !prefill.phone;
+    $("nc-ref").checked = !!ref && (!prefill.phone || !!prefill.ref);
+    if (prefill.company) $("nc-company").value = prefill.company;
+    if (prefill.note) $("nc-note").value = prefill.note;
     if (ref) $("nc-ref-text").textContent = `Polecił go: ${title(ref)}`;
     dlg.showModal();
     $("nc-phone").focus();
