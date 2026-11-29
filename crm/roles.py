@@ -1,3 +1,5 @@
+from django.db.models import Q
+
 AGENT = "Agent"
 MANAGER = "Manager"
 
@@ -14,13 +16,17 @@ def is_agent(user):
     return user.is_authenticated and user.groups.filter(name=AGENT).exists()
 
 
-def visible_to(user, queryset, owner_lookup="owner"):
-    """Manager widzi wszystko, agent tylko rekordy, których jest opiekunem."""
+def visible_to(user, queryset, owner_lookup="owner", also=None):
+    """Manager widzi wszystko, agent tylko rekordy, których jest opiekunem
+    – albo spełniające dodatkowy warunek `also` (models.Q), np. rozmowy, które sam prowadził."""
     if is_manager(user):
         return queryset
     if not user.is_authenticated:
         return queryset.none()
-    return queryset.filter(**{owner_lookup: user})
+    rule = Q(**{owner_lookup: user})
+    if also is not None:
+        rule |= also
+    return queryset.filter(rule)
 
 
 def can_view_team_stats(user):

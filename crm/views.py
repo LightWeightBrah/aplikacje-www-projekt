@@ -100,9 +100,13 @@ class OwnerScopedMixin:
 
     owner_lookup = "owner"
 
+    def also_visible(self, user):
+        """Dodatkowy warunek widoczności dla agenta (models.Q) albo None."""
+        return None
+
     def get_queryset(self):
         queryset = super().get_queryset()
-        return visible_to(self.request.user, queryset, self.owner_lookup)
+        return visible_to(self.request.user, queryset, self.owner_lookup, self.also_visible(self.request.user))
 
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -534,6 +538,11 @@ class ActivityViewSet(
     permission_classes = [IsAgentOrManager, IsLeadOwnerOrManager]
     owner_lookup = "lead__owner"
     filterset_fields = ["lead", "agent", "outcome"]
+
+    def also_visible(self, user):
+        # agent widzi historię swoich leadów ORAZ rozmowy, które sam prowadził – także z leadem,
+        # którego manager potem przepisał innemu agentowi (jego „Historia” z dziś się nie gubi)
+        return Q(agent=user)
 
     @extend_schema(parameters=[OpenApiParameter(
         "next", int, description="1 = w odpowiedzi także następny klient (pole `next`, jak POST /api/work/next/)")])

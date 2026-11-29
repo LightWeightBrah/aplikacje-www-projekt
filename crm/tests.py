@@ -146,6 +146,17 @@ class LeadVisibilityTests(CrmTestBase):
         ids = [item["id"] for item in response.data["results"]]
         self.assertEqual(ids, [self.lead_a1.id])
 
+    # Historia: agent widzi rozmowy swoich leadów ORAZ swoje rozmowy z leadem przepisanym innemu (models.Q)
+    def test_agent_sees_own_activities_after_lead_was_reassigned(self):
+        mine = Activity.objects.create(lead=self.lead_a2, agent=self.agent1, outcome=Activity.Outcome.NO_ANSWER)
+        theirs = Activity.objects.create(lead=self.lead_a2, agent=self.agent2, outcome=Activity.Outcome.NO_ANSWER)
+        api = self.api(self.agent1)
+        ids = {a["id"] for a in api.get("/api/activities/").data["results"]}
+        self.assertIn(mine.id, ids)
+        self.assertNotIn(theirs.id, ids)
+        self.assertEqual(api.get(f"/api/activities/{mine.id}/").status_code, status.HTTP_200_OK)
+        self.assertEqual(api.get(f"/api/activities/{theirs.id}/").status_code, status.HTTP_404_NOT_FOUND)
+
     # Manager widzi wszystkie leady
     def test_manager_sees_all_leads(self):
         response = self.api(self.manager).get("/api/leads/")

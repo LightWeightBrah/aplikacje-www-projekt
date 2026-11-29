@@ -37,4 +37,7 @@ class IsLeadOwnerOrManager(BasePermission):
 
     def has_object_permission(self, request, view, obj):
         lead = getattr(obj, "lead", obj)  # Activity i LeadAssignment mają pole lead
-        return is_manager(request.user) or lead.owner_id == request.user.id
+        if is_manager(request.user) or lead.owner_id == request.user.id:
+            return True
+        # własną rozmowę agent może przeczytać także po przepisaniu leada innemu agentowi
+        return request.method in SAFE_METHODS and getattr(obj, "agent_id", None) == request.user.id
