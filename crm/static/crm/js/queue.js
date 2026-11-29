@@ -102,8 +102,10 @@
   let form = null;   // stan formularza wyniku: { outcome, ... }
 
   /* ================= LEWA KOLUMNA ================= */
-  async function loadLeads() {
+  // `first` = pierwsza strona już pobrana w zapytaniu startowym (/api/work/boot/)
+  async function loadLeads(first) {
     let url = "/api/my-leads/?page_size=500", all = [];
+    if (first) { all = first.results || []; url = first.next ? first.next.replace(location.origin, "") : null; }
     for (let i = 0; i < 10 && url; i++) {
       const r = await api(url); if (!r.ok) break;
       const d = await r.json(); all = all.concat(d.results);
@@ -189,11 +191,11 @@
     const n = e.detail.sms_unseen || 0;
     if (tab === "sms" && n) loadSms(); else paintSmsBadge(n);
   });
-  async function loadHistory() {
+  async function loadHistory(pre) {
     try {
-      const r = await api(`/api/activities/?agent=${me.id}&ordering=-created_at`);
-      if (!r.ok) return;
-      const d = await r.json(), today = new Date().toDateString();
+      let d = pre;
+      if (!d) { const r = await api(`/api/activities/?agent=${me.id}&ordering=-created_at`); if (!r.ok) return; d = await r.json(); }
+      const today = new Date().toDateString();
       history = (d.results || d).filter((a) => new Date(a.created_at).toDateString() === today);
       if (tab === "hist") renderHistory();
     } catch { /* lista historii jest dodatkiem */ }
@@ -231,13 +233,16 @@
     box.innerHTML = own + pool + (!b.left && !b.pool_left ? `<small class="bp-empty">Nowych firm już nie ma – poproś managera o nową bazę.</small>` : "");
   }
   let summaryOpened = false;
-  async function loadSummary() {
+  async function loadSummary(pre) {
     try {
-      // pierwsze wczytanie = agent otworzył „Dzwonienie” (liczy się jako praca); odświeżanie w tle – nie
-      const r = await api("/api/work/summary/" + (summaryOpened ? "" : "?open=1"));
-      summaryOpened = true;
-      if (!r.ok) return;
-      summary = await r.json();
+      if (pre) { summary = pre; summaryOpened = true; }   // z zapytania startowego (tam już było ?open=1)
+      else {
+        // pierwsze wczytanie = agent otworzył „Dzwonienie” (liczy się jako praca); odświeżanie w tle – nie
+        const r = await api("/api/work/summary/" + (summaryOpened ? "" : "?open=1"));
+        summaryOpened = true;
+        if (!r.ok) return;
+        summary = await r.json();
+      }
       renderSegs(); renderNextHint(); renderBase(); renderSide(); renderDialbar();
     } catch { /* liczniki są dodatkiem */ }
   }
@@ -245,11 +250,12 @@
   /* ================= PRAWA KOLUMNA ================= */
   let dayPlan = [], announcements = [];
   let softOpen = (() => { try { return localStorage.getItem("crm_side_soft") === "1"; } catch { return false; } })();
-  async function loadSideData() {
+  async function loadSideData(preSchedule, preAnnouncements) {
     try {
-      const [s, a] = await Promise.all([api("/api/my-leads/schedule/"), api("/api/announcements/")]);
-      if (s.ok) { const d = await s.json(); dayPlan = [...d.overdue, ...d.scheduled]; }
-      if (a.ok) announcements = await a.json();
+      const [s, a] = await Promise.all([preSchedule || api("/api/my-leads/schedule/").then((r) => (r.ok ? r.json() : null)),
+        preAnnouncements || api("/api/announcements/").then((r) => (r.ok ? r.json() : null))]);
+      if (s) dayPlan = [...s.overdue, ...s.scheduled];
+      if (a) announcements = a;
       renderSide();
     } catch { /* panel boczny jest dodatkiem */ }
   }
@@ -1809,10 +1815,18 @@
   setInterval(() => { if (!document.hidden) { loadSummary(); loadDialer(); } }, 20000);
   setInterval(() => { if (!document.hidden) loadSideData(); }, 120000);
   (async () => {
-    // wszystko naraz (nie w dwóch turach po kolei) – ekran otwiera się szybciej
-    const lists = Promise.all([loadLeads(), loadSummary(), loadSideData(), loadHistory()]);
+    // Jedno zapytanie startowe zamiast ośmiu (na hostingu z jednym procesem serwera zapytania czekają w kolejce).
+    // Część, która się nie udała (albo starszy serwer bez /api/work/boot/), pobieramy osobno – jak dawniej.
+    let boot = null;
+    try { const r = await api("/api/work/boot/?open=1"); if (r.ok) boot = await r.json(); } catch { /* osobne zapytania */ }
+    const part = (k) => (boot && boot[k] && boot[k].status === 200 ? boot[k].data : null);
+    const asResponse = (d) => ({ ok: true, json: async () => d });
+    const fetchOr = (k, url) => (part(k) ? Promise.resolve(asResponse(part(k))) : api(url).catch(() => null));
+    const lists = Promise.all([loadLeads(part("leads")), loadSummary(part("summary")),
+      loadSideData(part("schedule"), part("announcements")), loadHistory(part("history"))]);
     CRM.afterReveal(loadDialer);   // stan telefonu na dolnym pasku – po pokazaniu strony
-    const [pr, cf, rl] = await Promise.all([api("/api/products/?is_active=true&page_size=500").catch(() => null), api("/api/offer-config/").catch(() => null), api("/api/settings/").catch(() => null)]);
+    const [pr, cf, rl] = await Promise.all([fetchOr("products", "/api/products/?is_active=true&page_size=500"),
+      fetchOr("offer_config", "/api/offer-config/"), fetchOr("settings", "/api/settings/")]);
     try { if (rl && rl.ok) { const d = await rl.json(); if (d.work_days) workDays = new Set([...d.work_days].map(Number));
       reqSkip = !!d.require_skip_reason; reqRefuse = !!d.require_refuse_reason;
       if (d.quick_phrases) { const q = d.quick_phrases; PHRASES = { ...PHRASES, ...q, refused: [], skipped: [] }; if (Array.isArray(q.refused)) REFUSE_CHIPS = q.refused;

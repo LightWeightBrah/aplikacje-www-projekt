@@ -26,6 +26,7 @@ urlpatterns = [
     # praca agenta: „Następny klient”, liczniki follow-upów i liczby dnia
     path("work/next/", work_api.NextWorkView.as_view(), name="work-next"),
     path("work/summary/", work_api.WorkSummaryView.as_view(), name="work-summary"),
+    path("work/boot/", work_api.WorkBootView.as_view(), name="work-boot"),
     # oferty
     path("work/contact/", work_api.WorkContactView.as_view(), name="work-contact"),
     path("device/activate/", device_api.DeviceActivateView.as_view(), name="device-activate"),

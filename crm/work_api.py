@@ -81,6 +81,69 @@ def next_work_payload(request):
     return {"reason": reason, "lead": LeadDetailSerializer(lead, context={"request": request}).data}
 
 
+# Co „Dzwonienie” wczytuje przy otwarciu – każda część to zwykły endpoint API (te same dane, ten sam kod)
+BOOT_PARTS = (
+    ("leads", "/api/my-leads/", {"page_size": "500"}),
+    ("summary", "/api/work/summary/", {}),
+    ("schedule", "/api/my-leads/schedule/", {}),
+    ("announcements", "/api/announcements/", {}),
+    ("history", "/api/activities/", {"ordering": "-created_at"}),
+    ("products", "/api/products/", {"is_active": "true", "page_size": "500"}),
+    ("offer_config", "/api/offer-config/", {}),
+    ("settings", "/api/settings/", {}),
+)
+
+
+def internal_get(request, path, params):
+    """Wywołuje endpoint GET w tym samym zapytaniu (bez kolejnej podróży przez internet).
+    Użytkownik jest już zalogowany i sprawdzony – przekazujemy go dalej (DRF: _force_auth_user)."""
+    from django.http import HttpRequest, QueryDict
+    from django.urls import resolve
+    from urllib.parse import urlencode
+
+    query = urlencode(params)
+    sub = HttpRequest()
+    sub.method = "GET"
+    sub.path = sub.path_info = path
+    sub.META = {**request._request.META, "PATH_INFO": path, "QUERY_STRING": query, "REQUEST_METHOD": "GET"}
+    sub.GET = QueryDict(query)
+    sub.COOKIES = request._request.COOKIES
+    sub.user = request.user
+    sub._force_auth_user, sub._force_auth_token = request.user, request.auth
+    match = resolve(path)
+    response = match.func(sub, *match.args, **match.kwargs)
+    return response.status_code, getattr(response, "data", None)
+
+
+class WorkBootView(APIView):
+    """Wszystko, czego „Dzwonienie” potrzebuje przy otwarciu, w JEDNYM zapytaniu: moi klienci, liczniki,
+    terminy na dziś, komunikaty, dzisiejsza historia, taryfy, ustawienia ofert i reguły zespołu.
+
+    Na hostingu z jednym procesem serwera osobne zapytania czekają w kolejce jedno po drugim – jedno
+    zapytanie otwiera ekran szybciej. Każda część ma swój status (`{"status": 200, "data": …}`);
+    gdy któraś się nie uda, przeglądarka pobiera ją osobno, jak dawniej. `?open=1` = agent otworzył
+    „Dzwonienie” (liczy się jako praca, jak w /api/work/summary/?open=1)."""
+
+    permission_classes = [IsAgentOrManager]
+
+    @extend_schema(parameters=[OpenApiParameter("open", OpenApiTypes.INT, description="1 = agent otworzył „Dzwonienie”")],
+                   responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        out = {}
+        for key, path, params in BOOT_PARTS:
+            params = dict(params)
+            if key == "summary" and request.query_params.get("open") == "1":
+                params["open"] = "1"
+            if key == "history":
+                params["agent"] = str(request.user.pk)
+            try:
+                code, data = internal_get(request, path, params)
+            except Exception:   # jedna część nie może zepsuć reszty – przeglądarka pobierze ją osobno
+                code, data = 500, None
+            out[key] = {"status": code, "data": data}
+        return Response(out)
+
+
 class WorkSummaryView(APIView):
     """Liczniki segmentów (oferty, oddzwonienia, nie odebrali, nowi), liczby dnia i postęp bazy."""
 

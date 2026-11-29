@@ -670,3 +670,41 @@ class MinutesGoalTests(CrmTestBase):
         self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(self.api(self.agent1).patch(f"/api/users/{self.agent2.id}/", {"goal_minutes_per_hour": 5},
                                                      format="json").status_code, status.HTTP_403_FORBIDDEN)
+
+
+class WorkBootTests(CrmTestBase):
+    """/api/work/boot/: wszystko na otwarcie „Dzwonienia” w jednym zapytaniu – te same dane co osobne endpointy."""
+
+    PARTS = {
+        "leads": "/api/my-leads/?page_size=500", "summary": "/api/work/summary/", "schedule": "/api/my-leads/schedule/",
+        "announcements": "/api/announcements/", "products": "/api/products/?is_active=true&page_size=500",
+        "offer_config": "/api/offer-config/", "settings": "/api/settings/",
+    }
+
+    def test_boot_returns_the_same_data_as_separate_requests(self):
+        mine = self.make_lead(owner=self.agent1, phone="555700001")
+        theirs = self.make_lead(owner=self.agent2, phone="555700002")
+        Announcement.objects.create(title="Komunikat")
+        api = self.api(self.agent1)
+        boot = api.get("/api/work/boot/").data
+        self.assertEqual({k: v["status"] for k, v in boot.items()},
+                         {k: 200 for k in [*self.PARTS, "history"]})
+        for key, url in self.PARTS.items():
+            self.assertEqual(boot[key]["data"], api.get(url).data, key)
+        ids = {lead["id"] for lead in boot["leads"]["data"]["results"]}
+        self.assertIn(mine.id, ids)
+        self.assertNotIn(theirs.id, ids)   # agent widzi tylko swoich klientów, jak w /api/my-leads/
+        history = api.get(f"/api/activities/?agent={self.agent1.pk}&ordering=-created_at").data
+        self.assertEqual(boot["history"]["data"], history)
+
+    def test_boot_open_counts_as_coming_to_work_like_summary(self):
+        from unittest import mock
+
+        from .models import WorkDay
+        with mock.patch("django.utils.timezone.now", return_value=_at(9)):
+            self.api(self.agent1).get("/api/work/boot/?open=1")
+        self.assertEqual(WorkDay.objects.get(user=self.agent1).last_seen, _at(9))
+
+    def test_boot_needs_login_and_role(self):
+        self.assertEqual(self.api().get("/api/work/boot/").status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.api(self.no_role).get("/api/work/boot/").status_code, status.HTTP_403_FORBIDDEN)
