@@ -27,13 +27,12 @@ Na stronie: **Consoles → Bash**. Wklej po kolei:
 ```bash
 git clone https://github.com/LightWeightBrah/aplikacje-www-projekt.git
 cd aplikacje-www-projekt
-git checkout solid-crm
 mkvirtualenv --python=python3.13 solidcrm
 pip install -r requirements.txt
 ```
 
-(`git checkout solid-crm` jest potrzebne, dopóki zmiany nie są scalone do `main`.
-Jeśli `python3.13` nie istnieje, użyj `python3.12`.)
+(Serwer działa na gałęzi `main` – po `git clone` już na niej jesteś. Jeśli `python3.13` nie istnieje,
+użyj `python3.12`.)
 
 ## 3. Sekrety – plik `.env`
 
