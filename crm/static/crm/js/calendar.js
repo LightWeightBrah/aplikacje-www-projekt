@@ -5,7 +5,9 @@
   const { api, esc, $ } = CRM;
   const SEG_COLOR = { offer: "var(--seg-offer)", callback: "var(--seg-callback)", retry: "var(--seg-retry)", new: "var(--seg-new)" };
   const SEG_LABEL = { offer: "Oferta / zainteresowany", callback: "Umówione oddzwonienie", retry: "Ponowna próba", new: "Nowy" };
-  const segOf = (l) => (["offer", "interested"].includes(l.status) ? "offer" : l.status === "callback" ? "callback" : l.attempts_count ? "retry" : "new");
+  // „słabe” oddzwonienie (tylko „proszę zadzwonić później”, w terminie nie odebrał) to też ponowna próba
+  const weak = (l) => l.status === "callback" && !!l.callback_weak && (l.missed_calls || 0) > 0;
+  const segOf = (l) => (["offer", "interested"].includes(l.status) ? "offer" : l.status === "callback" ? (weak(l) ? "retry" : "callback") : l.attempts_count ? "retry" : "new");
   const DOW = ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Niedz"];
   const MAX_PER_DAY = 4;
   const p2 = (n) => String(n).padStart(2, "0");

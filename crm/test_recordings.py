@@ -107,6 +107,18 @@ class RecordingTests(CrmTestBase):
         return self.client.post(f"/api/dialer/calls/{call.pk}/recording/?duration={duration}", body,
                                 content_type="audio/ogg", HTTP_X_DIALER_TOKEN=self.token)
 
+    # Dialer 1.8: nagrania idą tylko w spokojnej chwili – nie w trakcie rozmowy i nie zaraz po niej
+    def test_upload_waits_for_quiet_moment(self):
+        poll = lambda: self.client.get("/api/dialer/poll/", HTTP_X_DIALER_TOKEN=self.token)
+        self.assertEqual(poll()["X-Upload"], "1")
+        talk = self.call(state=CallRequest.State.DIALING, ended_at=None)
+        self.assertEqual(poll()["X-Upload"], "0")
+        talk.state, talk.ended_at = CallRequest.State.DONE, timezone.now()
+        talk.save()
+        self.assertEqual(poll()["X-Upload"], "0")
+        CallRequest.objects.filter(pk=talk.pk).update(ended_at=timezone.now() - timedelta(minutes=2))
+        self.assertEqual(poll()["X-Upload"], "1")
+
     # Domyślnie nic nie jest nagrywane: telefon dostaje record=false, a przysłane nagranie jest odrzucane
     def test_off_by_default(self):
         CallRequest.objects.create(user=self.agent1, lead=self.lead, phone="555300001")

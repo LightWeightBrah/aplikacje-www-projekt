@@ -43,7 +43,7 @@ CRM.initPlan = function initPlan() {
     const company = l.contact_name && l.company_name ? `<span class="muted"> · ${esc(l.contact_name)}</span>` : "";
     const date = opts.withDate ? `<span class="plan-date">${shortDay(l.next_contact_at)}</span>` : "";
     let sub = "";
-    const retry = l.status === "new" && !!l.owner;   // ponowna próba (z leadem jeszcze nikt nie rozmawiał): termin minął, ale to nie zaległość wobec klienta
+    const retry = isRetry(l);   // ponowna próba (z leadem jeszcze nikt nie rozmawiał): termin minął, ale to nie zaległość wobec klienta
     if (opts.passed && retry) sub = `<span class="plan-sub retry">Czas na ponowną próbę</span>`;
     else if (opts.passed) sub = `<span class="plan-sub late">${lateText(l.next_contact_at)}</span>`;
     else if (opts.today) sub = `<span class="plan-sub${opts.next ? " next" : ""}">${opts.next ? "Następny · " : ""}${inText(l.next_contact_at)}</span>`;
@@ -85,7 +85,9 @@ CRM.initPlan = function initPlan() {
   const painted = {};
   /* przerysowujemy tylko, gdy coś się zmieniło (odświeżanie co sekundę nie ma migotać ani gubić najechania myszką) */
   function paint(id, html) { if (painted[id] !== html) { painted[id] = html; $(id).innerHTML = html; } }
-  const isRetry = (l) => l.status === "new" && !!l.owner;
+  // ponowna próba (jeszcze nie rozmawialiśmy): po „Nie odebrał” albo „słabe” oddzwonienie (tylko „proszę zadzwonić
+  // później”, a w terminie nie odebrał) – spokojna, nie „zaległa” i domyślnie schowana
+  const isRetry = (l) => (l.status === "new" && !!l.owner) || (l.status === "callback" && !!l.callback_weak && (l.missed_calls || 0) > 0);
   const heading = (text, cls = "") => `<h3 class="plan-grp ${cls}">${text}</h3>`;
   function render(d) {
     lastData = d;

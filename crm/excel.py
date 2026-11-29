@@ -94,7 +94,32 @@ def _text(value):
         return ""
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    return str(value).strip()
+    return fix_mojibake(str(value).strip())
+
+
+# Litery, których nie ma w polskich nazwach, a które powstają, gdy tekst UTF-8 odczytano jako Windows-1250
+# (np. „SKŁAD” → „SKĹ\x81AD”, „ż” → „ĹĽ”, „ą” → „Ä…”) – tak bywa w plikach z CEIDG przepisanych przez Excel
+_MOJIBAKE_MARK = re.compile("[ĹÄĂÂ]")
+
+
+def fix_mojibake(text):
+    """Naprawia polskie litery zepsute przez złe kodowanie. Tekst bez tych znaków zostaje bez zmian."""
+    if not text or not _MOJIBAKE_MARK.search(text):
+        return text
+    raw = bytearray()
+    for ch in text:
+        try:
+            raw += ch.encode("cp1250")
+        except UnicodeEncodeError:
+            if ord(ch) < 256:
+                raw.append(ord(ch))   # bajt, którego Windows-1250 nie ma (np. 0x81 z „Ł”) – został jako znak sterujący
+            else:
+                return text
+    try:
+        fixed = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return text
+    return fixed if not _MOJIBAKE_MARK.search(fixed) else text
 
 
 def _id_digits(value, length):

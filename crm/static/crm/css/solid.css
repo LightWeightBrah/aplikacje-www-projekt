@@ -108,6 +108,7 @@ html{font-size:calc(100% * var(--ts, 1))}body{font-size:calc(15px * var(--ts, 1)
 .w-sms-badge[hidden]{display:none}
 .w-item.sms{cursor:default;display:flex;flex-direction:column;gap:.4rem}
 .w-item.sms.unseen{background:color-mix(in srgb,var(--c) 10%,var(--card))}
+.w-item.sms.auto{opacity:.7}.w-item.sms.auto .w-sms-text{font-size:.82rem}
 .w-sms-open{all:unset;display:block;cursor:pointer;min-width:0}
 .w-item .wi-out{display:block;font-size:.76rem;font-weight:700;color:var(--c)}
 .w-item .w-sms-text{white-space:pre-wrap;overflow:visible;color:var(--ink);font-size:.86rem;overflow-wrap:anywhere}
@@ -271,6 +272,10 @@ html{font-size:calc(100% * var(--ts, 1))}body{font-size:calc(15px * var(--ts, 1)
 .w-day li button:hover{background:var(--track)}
 .w-day b{font-size:.86rem}.w-day b.late{color:var(--late)}
 .w-day span{font-size:.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* „Terminy na dziś”: ponowne próby (jeszcze bez rozmowy) zwinięte pod umówionymi, przygaszone */
+.w-day-soft{display:block;width:100%;margin-top:8px;border:1px dashed var(--line);background:transparent;color:var(--muted);border-radius:7px;padding:.4rem .5rem;text-align:left;font:inherit;font-size:.8rem;cursor:pointer}
+.w-day-soft:hover{color:var(--ink);background:var(--track)}
+.w-day-softlist{margin-top:4px;opacity:.6}
 .w-info-item{border-left:3px solid var(--brand);padding:.3rem 0 .3rem .7rem;margin-bottom:.6rem}
 .w-info-item strong{display:block;font-size:.92rem}
 .w-info-item p{margin:.15rem 0 0;font-size:.86rem;color:var(--ink);white-space:pre-wrap}

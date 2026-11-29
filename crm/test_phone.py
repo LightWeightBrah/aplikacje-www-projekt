@@ -153,6 +153,21 @@ class IncomingSmsTests(PhoneTestBase):
         self.api(self.agent1).post("/api/phone/sms/", {"ids": [available[0]["id"]]}, format="json")
         self.assertEqual(self.api(self.agent1).get("/api/phone/live/").data["available"], [])
 
+    def test_network_notices_and_auto_replies_from_client_number_are_not_client_sms(self):
+        """Sieć wysyła powiadomienia Z NUMERU KLIENTA, a telefon klienta sam odpisuje – to nie są SMS-y od klienta."""
+        texts = {
+            "W trakcie rozmowy uzytkownik tego numeru probowal sie do Ciebie dodzwonic (x1). Ostatnie polaczenie mialo "
+            "miejsce o godzinie 15:35 dnia 18-11-2026.": "info",
+            "Uzytkownik tego numeru jest juz dostepny.": "available",
+            "Witam. Przepraszam, nie mogę teraz odebrać. Proszę o wiadomość sms.": "auto",
+            "Szef jest dostępny po 15, proszę dzwonić": "client",
+        }
+        for i, text in enumerate(texts):
+            self.dialer("/api/dialer/phone/sms/", {"sender": "+48600100200", "text": text, "at": ms(timezone.now()) + i})
+        rows = self.api(self.agent1).get("/api/phone/sms/").data["results"]
+        self.assertEqual({r["text"]: r["kind"] for r in rows}, texts)
+        self.assertEqual(self.api(self.agent1).get("/api/phone/live/").data["sms_unseen"], 1)   # tylko prawdziwy SMS
+
     def test_private_and_advert_sms_are_dropped(self):
         self.assertEqual(self.dialer("/api/dialer/phone/sms/", {"sender": "777888999", "text": "Cześć, jutro kino?"}).json(), {"saved": False})
         self.assertEqual(self.dialer("/api/dialer/phone/sms/", {"sender": "Allegro", "text": "Promocja -50%!"}).json(), {"saved": False})

@@ -66,6 +66,8 @@ class SaleLineSerializer(serializers.Serializer):
     option = serializers.IntegerField(required=False, default=0, min_value=0, max_value=20)
     # tańsza cena kolejnych numerów (np. 15 zł zamiast 25 zł) – tylko taryfy, które ją mają
     low = serializers.BooleanField(required=False, default=False)
+    # kolejne numery z prędkością jak numer główny (+10 zł za numer) zamiast 30 Mb/s – wzornik 11.7
+    fast = serializers.BooleanField(required=False, default=False)
 
 
 class CompanySerializer(serializers.ModelSerializer):
@@ -189,21 +191,22 @@ class ActivitySerializer(serializers.ModelSerializer):
                 )
             promo = bool(line.get("promo"))
             key = (product.pk, line.get("term_months"), promo, int(line.get("option") or 0) if promo else 0,
-                   bool(line.get("low")))
+                   bool(line.get("low")), bool(line.get("fast")))
             prev = merged.get(key, (product, 0))[1]
             merged[key] = (product, prev + line["quantity"])
         from .tariffs import sport_problem
         problem = sport_problem([product for product, _q in merged.values()])
         if problem:
             raise serializers.ValidationError(problem)
-        for (_pk, term, promo, option, _low), (product, quantity) in merged.items():
+        for (_pk, term, promo, option, _low, _fast), (product, quantity) in merged.items():
             if quantity > MAX_SALE_QUANTITY:
                 raise serializers.ValidationError(
                     f"Ilość produktu „{product.name}” nie może przekraczać {MAX_SALE_QUANTITY}."
                 )
         return [
-            {"product": product, "quantity": quantity, "term_months": term, "promo": promo, "option": option, "low": low}
-            for (_pk, term, promo, option, low), (product, quantity) in merged.items()
+            {"product": product, "quantity": quantity, "term_months": term, "promo": promo, "option": option, "low": low,
+             "fast": fast}
+            for (_pk, term, promo, option, low, fast), (product, quantity) in merged.items()
         ]
 
     def validate_next_contact_at(self, value):

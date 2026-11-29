@@ -29,6 +29,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -47,6 +49,10 @@ public class DialerService extends Service {
     private Thread worker;
     private PowerManager.WakeLock wakeLock;
     private PhoneWatcher watcher;
+    // praca w tle, żeby pętla od razu brała kolejny numer: nagrania (przygotowanie i wysyłka) i rejestr połączeń
+    private final ExecutorService background = Executors.newSingleThreadExecutor();
+    private final ExecutorService logSync = Executors.newSingleThreadExecutor();
+    private volatile boolean quiet = true, uploading = false, syncing = false;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -76,6 +82,8 @@ public class DialerService extends Service {
         running = false;
         if (worker != null) worker.interrupt();
         if (watcher != null) watcher.stop();
+        background.shutdownNow();
+        logSync.shutdownNow();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         lastState = "Zatrzymany";
         super.onDestroy();
@@ -100,14 +108,28 @@ public class DialerService extends Service {
                 pause = r.pollMs > 0 ? Math.max(500, Math.min(10000, r.pollMs)) : 2000;
                 if (r.status == 200) {
                     errors = 0;
+                    quiet = false;
                     if ("sms".equals(r.json.optString("type"))) handleSms(base, token, r.json);
                     else handleCall(base, token, r.json);
+                    continue;   // po rozmowie od razu pytamy o kolejny numer (agent zwykle zaraz dzwoni dalej)
                 } else if (r.status == 204) {
                     errors = 0;
-                    setState("Dialer gotowy do pracy");
-                    // nagrania, których nie udało się wysłać (np. brak internetu), próbujemy co minutę
-                    if (System.currentTimeMillis() - lastUploadTry > 60000) uploadPending(base, token);
-                    if (watcher != null) watcher.tick();
+                    if (!uploading) setState("Dialer gotowy do pracy");
+                    // Nagrania wysyłamy w tle i tylko w spokojnej chwili (CRM: X-Upload=1 – nie w trakcie rozmowy
+                    // i nie zaraz po niej). Serwer obrabia nagranie kilka sekund i w tym czasie „Zadzwoń” by czekało.
+                    // Starszy CRM nie wysyła nagłówka – wtedy jak dawniej. Nagranie czekające ponad 30 min idzie i tak.
+                    quiet = r.upload != 0;
+                    long now = System.currentTimeMillis();
+                    if (!uploading && now - lastUploadTry > 15000 && (quiet || oldestPending() > 30 * 60 * 1000L)) {
+                        lastUploadTry = now;
+                        uploading = true;
+                        background.execute(() -> { try { uploadPending(base, token); } finally { uploading = false; } });
+                    }
+                    // rejestr połączeń (po rozmowie i co 30 s) też w tle – pętla od razu pyta o kolejny numer
+                    if (watcher != null && !syncing) {
+                        syncing = true;
+                        logSync.execute(() -> { try { watcher.tick(); } finally { syncing = false; } });
+                    }
                 } else if (r.status == 401) {
                     setState("Telefon odłączony od CRM – sparuj go ponownie");
                     running = false;
@@ -140,60 +162,93 @@ public class DialerService extends Service {
         }
         TelecomManager tm = (TelecomManager) getSystemService(TELECOM_SERVICE);
         tm.placeCall(Uri.fromParts("tel", phone, null), new Bundle());
-        // Nagrywanie (gdy manager włączył je w CRM, a na telefonie jest włączone): od wybrania numeru do końca rozmowy
-        boolean recording = false;
+        // Nagrywanie (gdy manager włączył je w CRM, a na telefonie jest włączone): od wybrania numeru do końca rozmowy.
+        // Włącza się w osobnym wątku (0,8 s po wybraniu numeru), żeby „Rozłącz” i koniec rozmowy nie czekały na mikrofon.
         boolean record = job.optBoolean("record", false);
+        final boolean[] recording = {false};
+        Thread recStart = null;
         if (record && CallRecorder.ready(this)) {
-            Thread.sleep(800);   // system zaczyna połączenie
-            recording = CallRecorder.start(getApplicationContext(), id);
-            if (recording) setState("Dzwonię (nagrywam): " + (name.isEmpty() ? phone : name));
+            final String who = name.isEmpty() ? phone : name;
+            recStart = new Thread(() -> {
+                try { Thread.sleep(800); } catch (InterruptedException e) { return; }   // system zaczyna połączenie
+                recording[0] = CallRecorder.start(getApplicationContext(), id);
+                if (recording[0]) setState("Dzwonię (nagrywam): " + who);
+            }, "rec-start");
+            recStart.start();
         }
 
         // Rozmowa kończy się wpisem w rejestrze połączeń: czekamy na niego (maks. 4 h – długa rozmowa też się liczy)
         long deadline = placedAt + 4 * 60 * 60 * 1000L;
         try {
             boolean endAsked = false;
-            int round = 0;
+            long lastAsk = 0;
             while (running && System.currentTimeMillis() < deadline) {
-                // co 0,7 s: koniec rozmowy widać w CRM od razu (rejestr połączeń sprawdzamy na telefonie)
-                Thread.sleep(700);
-                round++;
-                // agent kliknął w CRM „Rozłącz” (np. poczta głosowa): przez pierwsze 1,5 minuty pytamy co 0,7 s,
-                // potem co ok. 2 s (długa rozmowa nie musi tak często pytać)
-                boolean askNow = System.currentTimeMillis() - placedAt < 90000 || round % 3 == 0;
-                if (!endAsked && askNow && hangupAsked(base, token, id)) { endAsked = true; endCall(); }
+                // rejestr połączeń (na telefonie, bez sieci) sprawdzamy co 0,3 s: koniec rozmowy widać w CRM od razu
+                Thread.sleep(300);
+                long now = System.currentTimeMillis();
+                // agent kliknął w CRM „Rozłącz” (np. poczta głosowa): przez pierwsze 1,5 minuty pytamy co 0,5 s,
+                // potem co 2 s (długa rozmowa nie musi tak często pytać)
+                long every = now - placedAt < 90000 ? 500 : 2000;
+                if (!endAsked && now - lastAsk >= every) {
+                    lastAsk = now;
+                    if (hangupAsked(base, token, id)) { endAsked = true; endCall(); }
+                }
                 long[] entry = findCall(placedAt);
                 if (entry != null) {
                     long seconds = entry[0];
-                    File part = null;
-                    if (recording) {
-                        part = CallRecorder.stop();
-                        recording = false;
-                    }
+                    File part = stopRecording(recStart, recording);
+                    // najpierw wynik do CRM (agent od razu widzi czas rozmowy i może dzwonić dalej) …
                     finish(base, token, id, seconds > 0, seconds);
                     setState(seconds > 0 ? "Rozmowa: " + (seconds / 60) + " min " + (seconds % 60) + " s" : "Nie odebrał");
                     if (seconds <= 0) {
                         if (part != null) part.delete();   // nie odebrał – nagranie sygnału nikomu niepotrzebne
                     } else if (record) {
-                        // najpierw nagranie z aplikacji Telefon (obie strony, także przez słuchawki), inaczej nasze z mikrofonu
-                        File fromPhone = PhoneRecordings.take(getApplicationContext(), placedAt, CallRecorder.dir(this), id, seconds, 12000);
-                        if (fromPhone != null) {
-                            if (part != null) part.delete();
-                        } else if (part != null) {
-                            CallRecorder.finish(part, id, seconds);
-                        }
+                        // … a nagranie przygotowujemy w tle: plik z aplikacji Telefon pojawia się nawet po kilku sekundach
+                        final File mine = part;
+                        final Context app = getApplicationContext();
+                        background.execute(() -> {
+                            try {
+                                // najpierw nagranie z aplikacji Telefon (obie strony, także przez słuchawki), inaczej nasze z mikrofonu
+                                File fromPhone = PhoneRecordings.take(app, placedAt, CallRecorder.dir(app), id, seconds, 12000);
+                                if (fromPhone != null) {
+                                    if (mine != null) mine.delete();
+                                } else if (mine != null) {
+                                    CallRecorder.finish(mine, id, seconds);
+                                }
+                            } catch (InterruptedException ignored) { /* usługa się kończy */ }
+                        });
                     }
-                    if (seconds > 0) uploadPending(base, token);
                     return;
                 }
             }
             finish(base, token, id, false, 0);
         } finally {
-            if (recording) {
-                File part = CallRecorder.stop();
-                if (part != null) part.delete();
-            }
+            File left = stopRecording(recStart, recording);
+            if (left != null) left.delete();
         }
+    }
+
+    /** Czeka, aż nagrywanie się włączy (jeśli właśnie się włącza), i je kończy; zwraca plik roboczy albo null. */
+    private static File stopRecording(Thread recStart, boolean[] recording) {
+        if (recStart != null) {
+            recStart.interrupt();   // jeszcze czeka 0,8 s – nie zaczynaj
+            try { recStart.join(3000); } catch (InterruptedException ignored) { }
+        }
+        if (!recording[0]) return null;
+        recording[0] = false;
+        return CallRecorder.stop();
+    }
+
+    /** Ile ms czeka najstarsze gotowe nagranie (0 = nic nie czeka). */
+    private long oldestPending() {
+        File[] files = CallRecorder.dir(this).listFiles();
+        if (files == null) return 0;
+        long now = System.currentTimeMillis(), oldest = 0;
+        for (File f : files) {
+            if (f.getName().endsWith(".part")) continue;
+            oldest = Math.max(oldest, now - f.lastModified());
+        }
+        return oldest;
     }
 
     private boolean hangupAsked(String base, String token, long id) {
@@ -235,6 +290,8 @@ public class DialerService extends Service {
         long now = System.currentTimeMillis();
         for (File f : files) {
             String n = f.getName();
+            // agent właśnie dzwoni: świeże nagrania poczekają na spokojną chwilę (stare, ponad 30 min, idą i tak)
+            if (!quiet && now - f.lastModified() < 30 * 60 * 1000L) continue;
             if (n.endsWith(".part")) {
                 if (now - f.lastModified() > 2 * 3600 * 1000L) f.delete();   // porzucone (np. telefon się wyłączył)
                 continue;

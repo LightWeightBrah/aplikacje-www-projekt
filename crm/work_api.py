@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import DialerDevice, Lead, Offer, OfferConfig, Product, RecordingConfig, SmsReminder
+from .models import CallRequest, DialerDevice, Lead, Offer, OfferConfig, Product, RecordingConfig, SmsReminder
 from .permissions import IsAgentOrManager, IsManager
 from .roles import is_manager, visible_to
 from .serializers import LeadDetailSerializer, LeadSerializer
@@ -285,6 +285,8 @@ class OfferLineSerializer(serializers.Serializer):
     option = serializers.IntegerField(min_value=0, max_value=20, default=0)
     # tańsza cena kolejnych numerów (np. 15 zł zamiast 25 zł) – tylko taryfy, które ją mają
     low = serializers.BooleanField(required=False, default=False)
+    # kolejne numery z prędkością jak numer główny (+10 zł za numer) zamiast 30 Mb/s – wzornik 11.7
+    fast = serializers.BooleanField(required=False, default=False)
 
 
 class OfferCreateSerializer(serializers.Serializer):
@@ -320,7 +322,8 @@ class OfferCreateSerializer(serializers.Serializer):
         if problem:
             raise serializers.ValidationError({"lines": problem})
         attrs["lines"] = [{"product": x["product"], "quantity": x["quantity"], "term": x["term_months"],
-                           "promo": x["promo"], "option": x.get("option", 0), "low": x.get("low", False)} for x in lines]
+                           "promo": x["promo"], "option": x.get("option", 0), "low": x.get("low", False),
+                           "fast": x.get("fast", False)} for x in lines]
         return attrs
 
 
@@ -332,6 +335,7 @@ class OfferPreviewSerializer(serializers.Serializer):
     option = serializers.IntegerField(min_value=0, max_value=20, default=0)
     # tańsza cena kolejnych numerów (np. 15 zł zamiast 25 zł) – tylko taryfy, które ją mają
     low = serializers.BooleanField(required=False, default=False)
+    fast = serializers.BooleanField(required=False, default=False)
 
 
 class OffersView(APIView):
@@ -389,7 +393,7 @@ class OfferPreviewView(APIView):
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
         monthly, commission = offer_numbers(d["product"], d["quantity"], d["term_months"], d["promo"], option=d["option"],
-                                            low=d["low"] and d["quantity"] > 1)
+                                            low=d["low"] and d["quantity"] > 1, fast=d["fast"] and d["quantity"] > 1)
         return Response({"monthly_total": str(monthly), "commission": str(commission)})
 
 
@@ -501,7 +505,26 @@ class DialerPollView(DialerDeviceAuthMixin, APIView):
         # inaczej co 3 s (mniej zapytań, gdy telefon leży w nocy)
         response = Response(status=status.HTTP_204_NO_CONTENT)
         response["X-Poll-Ms"] = str(FAST_POLL_MS if agent_active(device.user) else SLOW_POLL_MS)
+        # dialer 1.8+: nagrania wysyłać tylko w spokojnej chwili (patrz upload_quiet)
+        response["X-Upload"] = "1" if upload_quiet(device.user) else "0"
         return response
+
+
+UPLOAD_QUIET_SECONDS = 40   # tyle po ostatniej rozmowie telefon czeka z wysyłaniem nagrań
+
+
+def upload_quiet(user):
+    """Czy to dobra chwila na wysłanie nagrania. Serwer obrabia nagranie kilka sekund (głośność + Dysk Google),
+    a na hostingu z jednym procesem wszystkie inne zapytania (też „Zadzwoń”) czekają w tym czasie w kolejce.
+    Dlatego nie w trakcie połączenia i nie zaraz po nim – wtedy agent zwykle bierze kolejny kontakt i dzwoni."""
+    from django.db.models import Q
+
+    now = timezone.now()
+    busy = CallRequest.objects.filter(user=user).filter(
+        Q(state__in=(CallRequest.State.PENDING, CallRequest.State.DIALING), created_at__gte=now - timedelta(hours=4))
+        | Q(ended_at__gte=now - timedelta(seconds=UPLOAD_QUIET_SECONDS))
+    )
+    return not busy.exists()
 
 
 class DialerSmsDoneView(DialerDeviceAuthMixin, APIView):

@@ -152,7 +152,7 @@
   }
   /* ---------- SMS-y od klientów (telefon z Solid Dialer 1.3+): podgląd na komputerze ---------- */
   let smsList = null;
-  const SMS_KIND = { client: "SMS od klienta", available: "Numer już dostępny", info: "Wiadomość od sieci" };
+  const SMS_KIND = { client: "SMS od klienta", available: "Numer już dostępny", info: "Wiadomość od sieci", auto: "Automatyczna odpowiedź telefonu klienta" };
   /* „Od klientów” (domyślnie) chowa automatyczne wiadomości od sieci („numer już dostępny” itp.) – wybór pamięta przeglądarka */
   let smsAll = false;
   try { smsAll = localStorage.getItem("crm_sms_all") === "1"; } catch { /* brak dostępu */ }
@@ -161,12 +161,12 @@
     if (smsList === null) { box.innerHTML = `<p class="w-empty">Wczytuję…</p>`; return; }
     const shown = smsAll ? smsList : smsList.filter((s) => s.kind === "client");
     const hidden = smsList.length - shown.length;
-    const head = `<div class="w-sms-filter" role="group" aria-label="Które SMS-y"><button type="button" data-sms-all="0" aria-pressed="${!smsAll}">Od klientów</button><button type="button" data-sms-all="1" aria-pressed="${smsAll}">Wszystkie${hidden ? ` (+${hidden} od sieci)` : ""}</button></div>`;
+    const head = `<div class="w-sms-filter" role="group" aria-label="Które SMS-y"><button type="button" data-sms-all="0" aria-pressed="${!smsAll}">Od klientów</button><button type="button" data-sms-all="1" aria-pressed="${smsAll}">Wszystkie${hidden ? ` (+${hidden} automatycznych)` : ""}</button></div>`;
     if (!shown.length) {
-      box.innerHTML = head + `<p class="w-empty">${smsList.length ? "Brak SMS-ów od klientów. Wiadomości od sieci (np. „numer już dostępny”) zobaczysz w „Wszystkie”." : "Brak SMS-ów od klientów. Tu pojawią się SMS-y, które klienci wyślą na Twój telefon z Solid Dialer (np. e-mail), i wiadomości od sieci, że numer klienta jest już dostępny. Prywatnych SMS-ów CRM nie zapisuje."}</p>`;
+      box.innerHTML = head + `<p class="w-empty">${smsList.length ? "Brak SMS-ów od klientów. Automatyczne wiadomości (od sieci, np. „numer już dostępny”, i odpowiedzi telefonu klienta, np. „nie mogę teraz odebrać”) zobaczysz w „Wszystkie”." : "Brak SMS-ów od klientów. Tu pojawią się SMS-y, które klienci wyślą na Twój telefon z Solid Dialer (np. e-mail), i wiadomości od sieci, że numer klienta jest już dostępny. Prywatnych SMS-ów CRM nie zapisuje."}</p>`;
       return;
     }
-    box.innerHTML = head + shown.map((s) => `<div class="w-item sms ${s.kind}${s.seen ? "" : " unseen"}" style="--c:${s.kind === "available" ? "#22c55e" : s.kind === "client" ? "var(--brand)" : "#64748b"}">
+    box.innerHTML = head + shown.map((s) => `<div class="w-item sms ${s.kind}${s.kind !== "client" ? " auto" : ""}${s.seen ? "" : " unseen"}" style="--c:${s.kind === "available" ? "#22c55e" : s.kind === "client" ? "var(--brand)" : "#64748b"}">
       <button type="button" class="w-sms-open" data-id="${s.lead}"><span class="wi-top"><strong>${esc(s.name)}</strong><span class="wi-when">${esc(dayShort(s.received_at))} ${hhmm(s.received_at)}</span></span>
       <span class="wi-out">${SMS_KIND[s.kind] || "SMS"}</span>
       <span class="wi-sub w-sms-text">${esc(s.text)}</span></button>
@@ -244,6 +244,7 @@
 
   /* ================= PRAWA KOLUMNA ================= */
   let dayPlan = [], announcements = [];
+  let softOpen = (() => { try { return localStorage.getItem("crm_side_soft") === "1"; } catch { return false; } })();
   async function loadSideData() {
     try {
       const [s, a] = await Promise.all([api("/api/my-leads/schedule/"), api("/api/announcements/")]);
@@ -268,6 +269,11 @@
           <p class="w-goal-note">Dziś: <b class="${t.day_goal && t.minutes_today >= t.day_goal ? "ok" : ""}">${CRM.talk(t.minutes_today)}</b> rozmów, powinno być <b>${CRM.talk(t.day_goal)}</b>${workdayText()}. Cel: ${goal} min na każdą godzinę pracy.</p></div>`
       : `<p class="w-goal-note">Dziś powinno być <b>${CRM.talk(t.day_goal)}</b> rozmów${workdayText()} – cel ${goal} min na każdą godzinę pracy. Minuty policzą się same, gdy połączysz telefon z aplikacją Solid Dialer.</p>`;
     const plan = dayPlan.slice().sort((a, b) => new Date(a.next_contact_at) - new Date(b.next_contact_at));
+    // szare (ponowne próby: z klientem jeszcze nie rozmawialiśmy) nie zasłaniają umówionych – zwinięte na dole
+    const isSoftSeg = (l) => ["retry", "new"].includes(segOf(l));
+    const main = plan.filter((l) => !isSoftSeg(l)), soft = plan.filter(isSoftSeg);
+    const dayList = (list) => `<ul class="w-day">${list.map((l) => { const s = segOf(l), late = new Date(l.next_contact_at) < new Date();
+      return `<li><button type="button" data-id="${l.id}" style="--c:${SEG[s] ? SEG[s].color : "var(--line)"}"><b class="${late && !isSoftSeg(l) ? "late" : ""}">${hhmm(l.next_contact_at)}</b><span>${esc(title(l))}</span></button></li>`; }).join("")}</ul>`;
     side.innerHTML = `<div class="w-panel"><div class="w-side-head"><h3>Dziś</h3></div>
         <div class="w-stats">
           <div class="w-stat"><b>${t.calls}</b><span>telefonów</span></div>
@@ -275,10 +281,10 @@
           <div class="w-stat"><b>${t.offers}</b><span>ofert</span></div>
           <div class="w-stat wide"><span>Sprzedane: <b style="color:var(--ink)">${t.sold}</b></span><span>prowizja <b>${money(t.commission)}</b></span></div>
         </div>${minutesBlock}</div>
-      <div class="w-panel"><h3>Terminy na dziś (${plan.length})</h3>
-        ${plan.length ? `<ul class="w-day">${plan.map((l) => { const s = segOf(l), late = new Date(l.next_contact_at) < new Date();
-          return `<li><button type="button" data-id="${l.id}" style="--c:${SEG[s] ? SEG[s].color : "var(--line)"}"><b class="${late && s !== "retry" ? "late" : ""}">${hhmm(l.next_contact_at)}</b><span>${esc(title(l))}</span></button></li>`; }).join("")}</ul>`
-          : `<p class="w-goal-note">Na dziś nic nie jest umówione.</p>`}
+      <div class="w-panel"><h3>Terminy na dziś (${main.length})</h3>
+        ${main.length ? dayList(main) : `<p class="w-goal-note">Na dziś nic nie jest umówione${soft.length ? " z klientem" : ""}.</p>`}
+        ${soft.length ? `<button type="button" class="w-day-soft" data-soft-toggle aria-expanded="${softOpen}">${softOpen ? "▾" : "▸"} Ponowne próby – jeszcze nie rozmawialiśmy: <b>${soft.length}</b></button>
+          ${softOpen ? `<div class="w-day-softlist">${dayList(soft)}</div>` : ""}` : ""}
         <p class="w-goal-note"><a href="/crm/calendar/">Cały kalendarz →</a></p></div>
       ${announcements.length ? `<div class="w-panel"><h3>Solid info</h3>${announcements.map((a) =>
         `<div class="w-info-item${a.pinned ? " pinned" : ""}"><strong>${esc(a.title)}</strong>${a.body ? `<p>${esc(a.body)}</p>` : ""}</div>`).join("")}</div>` : ""}`;
@@ -334,11 +340,14 @@
   let dialerPoll = null;
   function pollDialerSoon() {
     clearInterval(dialerPoll);
-    let n = 0;
+    let n = 0, busy = false;
     dialerPoll = setInterval(async () => {
-      await loadDialer(); n++;
+      if (busy) return;   // wolny serwer: nie dokładamy zapytań, zanim przyjdzie odpowiedź na poprzednie
+      busy = true;
+      try { await loadDialer(); } finally { busy = false; }
+      n++;
       const c = dialer.call;
-      if (!c || c.state === "done" || c.state === "cancelled" || n > 1200) {
+      if (!c || c.state === "done" || c.state === "cancelled" || n > 2400) {
         clearInterval(dialerPoll);
         if (c && c.state === "done") {
           const talk = `${Math.floor((c.duration_seconds || 0) / 60)} min ${(c.duration_seconds || 0) % 60} s`;
@@ -349,7 +358,7 @@
           loadSummary();
         }
       }
-    }, 1000);   // w trakcie połączenia co sekundę: koniec rozmowy i „Rozłączono” widać od razu
+    }, 500);   // w trakcie połączenia co pół sekundy: koniec rozmowy i „Rozłączono” widać od razu
   }
   async function hangUp() {
     const r = await jsonReq("/api/dialer/hangup/", "POST", {});
@@ -364,18 +373,21 @@
      „Wstrzymaj” albo Esc przerywa. Tylko z telefonem połączonym z CRM (bez niego „tel:” otwierałby okno systemu bez pytania). */
   const autoDialSeconds = () => (CRM.autoDialSeconds ? CRM.autoDialSeconds() : 4);
   let autoDial = null;
+  let refreshAfterDial = false;
+  function refreshDeferred() { if (refreshAfterDial) { refreshAfterDial = false; refreshAll(); } }
   function stopAutoDial(text) {
-    if (!autoDial) return;
+    if (!autoDial) { refreshDeferred(); return; }
     clearInterval(autoDial.timer); autoDial = null;
     const box = document.querySelector(".w-autodial"); if (box) box.remove();
     if (text) setCallState(text);
+    if (text !== null) refreshDeferred();
   }
   function armAutoDial() {
     stopAutoDial();
-    if (!current || !dialer.online || tourDemo || !(CRM.autoDialEnabled && CRM.autoDialEnabled())) return;
-    if (dialer.call && ["pending", "dialing"].includes(dialer.call.state)) return;
+    if (!current || !dialer.online || tourDemo || !(CRM.autoDialEnabled && CRM.autoDialEnabled())) return false;
+    if (dialer.call && ["pending", "dialing"].includes(dialer.call.state)) return false;
     const lead = current.id, wrap = document.querySelector(".w-call");
-    if (!wrap) return;
+    if (!wrap) return false;
     const total = autoDialSeconds();
     let left = total;
     const box = document.createElement("div");
@@ -387,12 +399,16 @@
       if (!current || current.id !== lead || form) { stopAutoDial(); return; }
       left -= 1;
       const el = box.querySelector("[data-left]"); if (el) el.textContent = String(Math.max(left, 0));
-      if (left <= 0) { stopAutoDial(); callNow(); }
+      if (left <= 0) { stopAutoDial(null); callNow(); }
     }, 1000) };
+    return true;
   }
   CRM.stopAutoDial = stopAutoDial;
   async function callNow() {
-    stopAutoDial();
+    stopAutoDial(null);
+    try { await placeCall(); } finally { refreshDeferred(); }
+  }
+  async function placeCall() {
     if (!current) return;
     if (tourDemo) { setCallState("W samouczku nie dzwonimy naprawdę. Normalnie telefon sam wybierze numer."); return; }
     if ((dialer.online || dialer.paired) && !dialer.paused) {
@@ -834,13 +850,19 @@
   const hasPromo = (p) => promosOf(p).length > 0;
   const promoOf = (p, option) => { const l = promosOf(p); return l[option] || l[0] || { label: "", months: 0, price: 0, after: p ? Number(p.price) : 0 }; };
   /* Promocja „bez haczyka”: potem płaci się tyle samo co bez niej (światłowód: 12 mies. po 10 zł, potem cena
-     standardowa) – zawsze włączona, przycisku „Bez promocji” nie ma */
-  const freePromo = (p) => { const l = p ? promosOf(p) : []; return l.length > 0 && l.every((x) => x.after === Number(p.price) && x.price < Number(p.price)); };
+     standardowa) – zawsze włączona, przycisku „Bez promocji” nie ma. Tylko światłowód: M100 też kosztuje potem tyle
+     samo (55 zł), a klient może wziąć ją bez „6 miesięcy gratis” (wzornik 11.7) */
+  const freePromo = (p) => { const l = p && kindOf(p) === "fiber" ? promosOf(p) : []; return l.length > 0 && l.every((x) => x.after === Number(p.price) && x.price < Number(p.price)); };
   const linePromo = (sel) => (!!sel.promo || freePromo(planOf(sel))) && hasPromo(planOf(sel));
   const lineOption = (sel) => { const l = promosOf(planOf(sel)); return linePromo(sel) && sel.option < l.length ? sel.option || 0 : 0; };
   /* Cena kolejnego numeru wynika z taryfy, bez wybierania: S–VIP +25 zł (Kontrakt Dodatkowy),
      JUMP proFirma XS +15 zł. Tańsze numery do S–VIP = osobna usługa „JUMP proFirma XS” w zestawie. */
   const lineLow = () => false;
+  /* Wzornik 11.7: kolejne numery mają 30 Mb/s bez dopłaty albo prędkość numeru głównego za +10 zł (tylko S–VIP) */
+  const FAST_EXTRA = 10;
+  const mainSpeed = (p) => { const m = (p && p.features || "").match(/^\s*Prędkość internetu:\s*(.+)$/im); return m ? m[1].trim() : ""; };
+  const speedOptions = (p) => !!p && Number(p.extra_price || 0) > 0 && !!mainSpeed(p);
+  const lineFast = (sel) => !!sel.fast && (sel.quantity || 1) > 1 && speedOptions(planOf(sel));
   const chipPrice = (sel, p) => (sel.promo || freePromo(p)) && hasPromo(p) ? promoOf(p, sel.option).after : Number(p.price);
   // światłowód i np. JUMP są wg materiałów na 24 miesiące: CRM sam ustawia 24, 36 da się kliknąć, ale widać podpowiedź
   const only24 = (p) => !!p && (kindOf(p) === "fiber" || /umowa na 24 miesiące/i.test(p.features || ""));
@@ -896,7 +918,8 @@
       <div class="w-row">
         <div class="w-field"><span id="f-qty-label">Liczba numerów</span><div class="w-qty"><button type="button" data-qty="-1" aria-label="Mniej">−</button><input id="f-qty" type="number" min="1" max="500" value="${sel.quantity}" inputmode="numeric"><button type="button" data-qty="1" aria-label="Więcej">+</button></div></div>
         <div class="w-field"><span>Okres umowy</span><div class="w-toggle" id="f-term"><button type="button" data-term="36" aria-pressed="${sel.term === 36}">36 mies.</button><button type="button" data-term="24" aria-pressed="${sel.term === 24}">24 mies.</button></div><small class="w-term-hint" id="f-term-hint" hidden>Ta usługa: tylko umowa na 24 miesiące</small></div>
-      </div>`;
+      </div>
+      <div class="w-field" id="f-fast-row" hidden><span>Prędkość kolejnych numerów (2., 3., …)</span><div class="w-toggle" id="f-fast"><button type="button" data-fast="0" aria-pressed="${!sel.fast}">30 Mb/s (bez dopłaty)</button><button type="button" data-fast="1" aria-pressed="${!!sel.fast}">Jak numer główny (+10 zł za numer)</button></div></div>`;
   }
   function planPicker() {
     if (!plans.length) return `<p class="w-info">Brak taryf w katalogu. Manager dodaje je w „Zarządzanie → Taryfy i produkty”.</p>`;
@@ -910,7 +933,8 @@
     const promo = linePromo(sel), pr = promoOf(p, lineOption(sel));
     const first = promo ? pr.after : Number(p.price);
     const q = Math.max(1, sel.quantity || 1), low = lineLow(sel);
-    const extra = low ? Number(p.extra_price_low) : Number(p.extra_price || 0);
+    const fast = lineFast(sel);
+    const extra = (low ? Number(p.extra_price_low) : Number(p.extra_price || 0)) + (fast ? FAST_EXTRA : 0);
     const perNumber = Number(p.extra_price || 0) > 0;   // komórkowe liczą numery; światłowód i TV – sztuki
     const monthly = perNumber ? first + (q - 1) * extra : first * q;
     const mult = Number(sel.term === 24 ? config.commission_24 : config.commission_36) || 0;
@@ -919,7 +943,7 @@
     // opłata w miesiącach promocji: przy numerach gratis jest tylko numer główny, kolejne płacą od początku (wzornik 11.6)
     const start = months ? (perNumber ? pr.price + (q - 1) * extra : pr.price * q) : null;
     const average = months ? (start * months + monthly * (sel.term - months)) / sel.term : null;
-    const out = { p, monthly, commission: monthly * mult, perNumber, average, months, start, promo, label: pr.label, extra, low, firstPrice: first };
+    const out = { p, monthly, commission: monthly * mult, perNumber, average, months, start, promo, label: pr.label, extra, low, fast, firstPrice: first };
     if (lineSport(sel)) {   // pakiet TV + dodatek CANAL+ SUPER SPORT liczone razem
       const s = calcPlan({ product: sportPlan().id, quantity: q, term: sel.term, promo: true, option: 0 });
       out.sport = s;
@@ -964,6 +988,8 @@
     const th = $("f-term-hint"); if (th) th.hidden = !lock24;
     if (c) {
       const ql = $("f-qty-label"); if (ql) ql.textContent = c.perNumber ? "Liczba numerów" : "Ilość";
+      const fr = $("f-fast-row"); if (fr) fr.hidden = !(speedOptions(c.p) && form.plan.quantity > 1);
+      document.querySelectorAll("#f-fast [data-fast]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.fast === "1") === !!form.plan.fast)));
       // promocje zależą od taryfy (TV nie ma żadnej, światłowód ma kilka)
       const pb = $("f-promos"); if (pb) pb.innerHTML = promoButtons(form.plan);
       const sr = $("f-sport-row"), sp = sportPlan();
@@ -986,7 +1012,7 @@
   function newLine(kind) {
     const list = plansOf(kind, "blok"), m = list.find((p) => chipName(p) === "M") || list[0] || plans[0] || {};
     // światłowód ma umowę na 24 miesiące (regulamin T-Mobile), reszta – domyślny okres z ustawień
-    const line = { product: m.id, quantity: 1, term: 36, promo: false, option: 0, low: false, sport: false, kind, home: "blok" };
+    const line = { product: m.id, quantity: 1, term: 36, promo: false, option: 0, low: false, fast: false, sport: false, kind, home: "blok" };
     fitTerm(line);
     return line;
   }
@@ -1022,6 +1048,8 @@
     }
     const pr = $("f-promos");
     if (pr) pr.addEventListener("click", (e) => { const b = e.target.closest("[data-promo]"); if (!b) return; const i = Number(b.dataset.promo); form.plan.promo = i >= 0; form.plan.option = Math.max(0, i); paintSum(); });
+    const fs = $("f-fast");
+    if (fs) fs.addEventListener("click", (e) => { const b = e.target.closest("[data-fast]"); if (b) { form.plan.fast = b.dataset.fast === "1"; paintSum(); } });
     const det = $("f-pinfo"); if (det) det.addEventListener("click", () => openProductInfo(form.plan.product));
   }
   function wirePlan() {
@@ -1049,12 +1077,20 @@
     const find = (id, name) => plans.find((x) => x.id === id || x.name === name);
     if (o) {   // ostatnia oferta (także zestaw kilku usług) – agent zwykle sprzedaje to, co wysłał
       const lines = (o.offer.lines && o.offer.lines.length ? o.offer.lines : [o.offer])
-        .map((l) => { const p = find(l.product, l.product_name); return p && { product: p.id, quantity: l.quantity, term: l.term_months, termSet: true, promo: !!l.promo, option: Number(l.option) || 0, low: !!l.low, sport: false }; })
+        .map((l) => { const p = find(l.product, l.product_name); return p && { product: p.id, quantity: l.quantity, term: l.term_months, termSet: true, promo: !!l.promo, option: Number(l.option) || 0, low: !!l.low, fast: !!l.fast, sport: false }; })
         .filter(Boolean)
         .reduce((acc, l) => { const last = acc[acc.length - 1]; if (isSport(planOf(l))) { if (last && sportAllowed(planOf(last))) last.sport = true; } else acc.push(l); return acc; }, []);
       if (lines.length) return lines;
     }
     return [newLine("mobile")];
+  }
+  /* Przy kilku numerach (wzornik 11.7) roaming i prędkość: ile ma numer główny, a ile kolejne – jak w ofercie z serwera */
+  function previewFeature(f, c, sel) {
+    if (!speedOptions(c.p) || sel.quantity < 2) return f;
+    const head = f.split(":")[0].trim().toLowerCase(), main = mainSpeed(c.p);
+    if (head === "roaming w ue") return "Roaming w UE: 23 GB na numerze głównym, 19 GB na każdym kolejnym numerze";
+    if (head === "prędkość internetu") return c.fast ? `Prędkość internetu: ${main} na każdym numerze` : `Prędkość internetu: ${main} na numerze głównym, 30 Mb/s na każdym kolejnym numerze`;
+    return f;
   }
   /* Tekst do podglądu „jak zobaczy klient” – ten sam układ co oferta z serwera */
   function offerPreviewText() {
@@ -1066,10 +1102,10 @@
       if (c.promo && c.label) out.push(`Promocja: ${c.label}${c.perNumber && sel.quantity > 1 && c.start != null ? " – dotyczy numeru głównego (pierwszego), pozostałe numery płatne od początku" : ""}`);
       if (c.perNumber && c.start != null) out.push(`Opłata miesięczna przez pierwsze ${c.months} miesięcy: ${money(c.start)} netto`);
       out.push(`${c.perNumber ? "Zobowiązanie miesięczne" : "Opłata miesięczna"}${c.perNumber && c.start != null ? ` (od ${c.months + 1}. miesiąca)` : ""}: ${money(c.monthly)} netto`);
-      if (c.perNumber && sel.quantity > 1) out.push(`Pierwszy numer: ${money(c.firstPrice)} netto`, `Każdy kolejny numer: ${money(c.extra)} netto`);
+      if (c.perNumber && sel.quantity > 1) out.push(`Pierwszy numer: ${money(c.firstPrice)} netto`, `Każdy kolejny numer: ${money(c.extra)} netto${speedOptions(c.p) ? ` – prędkość ${c.fast ? mainSpeed(c.p) : "30 Mb/s"}` : ""}`);
       if (!c.perNumber && c.start != null) out.push(`Przez pierwsze ${c.months} miesięcy: ${money(c.start)} netto miesięcznie, od ${c.months + 1}. miesiąca: ${money(c.monthly)} netto`);
       if (c.average != null) out.push(`Średni miesięczny koszt w okresie ${sel.term} miesięcy: ${money(c.average)} netto`);
-      if (c.p.features) out.push("", ...c.p.features.split("\n").filter(Boolean).map((f) => "• " + f));
+      if (c.p.features) out.push("", ...c.p.features.split("\n").filter(Boolean).map((f) => "• " + previewFeature(f, c, sel)));
       if (c.sport) out.push("", `+ dodatek CANAL+ SUPER SPORT: ${money(c.sport.start || 0)} przez pierwsze ${c.sport.months} mies., potem ${money(c.sport.monthly)} netto`);
     });
     if (form.basket.length > 1) {
@@ -1081,7 +1117,7 @@
   }
   // dodatek CANAL+ SUPER SPORT idzie do serwera jako osobna pozycja zaraz po pakiecie TV (osobna sekcja w ofercie)
   const basketLines = () => form.basket.filter((l) => planOf(l)).flatMap((l) => [
-    { product: l.product, quantity: l.quantity, term_months: l.term, promo: linePromo(l), option: lineOption(l), low: lineLow(l) },
+    { product: l.product, quantity: l.quantity, term_months: l.term, promo: linePromo(l), option: lineOption(l), low: lineLow(l), fast: lineFast(l) },
     ...(lineSport(l) ? [{ product: sportPlan().id, quantity: l.quantity, term_months: l.term, promo: true, option: 0, low: false }] : []),
   ]);
 
@@ -1541,7 +1577,9 @@
     if (CRM.refreshReminders) CRM.refreshReminders();
     if (CRM.refreshPhone) CRM.refreshPhone();   // karta „Rozmowa z klientem” tego klienta znika od razu
     // „Zapisz i dalej”: od razu następny klient, a listy po lewej i panel „Dziś” odświeżają się w tle
-    if (goNext) { await nextClient(true, saved && saved.next); refreshAll(); armAutoDial(); return; }
+    // Gdy numer zaraz wybierze się sam, odświeżanie czeka, aż „Zadzwoń” pójdzie do telefonu: na hostingu z jednym
+    // procesem serwera zapytania stoją w kolejce, a połączenie ma pierwszeństwo
+    if (goNext) { await nextClient(true, saved && saved.next); if (armAutoDial()) refreshAfterDial = true; else refreshAll(); return; }
     await refreshAll();
     if (leadId) openLead(leadId);
   }
@@ -1594,6 +1632,7 @@
     const t = e.target;
     if (t.closest("#claim-btn, [data-next-btn]")) { nextClient(); return; }
     const seg = t.closest("[data-seg]"); if (seg) { segFilter = seg.dataset.seg; tab = "todo"; paintTabs(); renderSegs(); renderList(); return; }
+    if (t.closest("[data-soft-toggle]")) { softOpen = !softOpen; try { localStorage.setItem("crm_side_soft", softOpen ? "1" : "0"); } catch { /* brak dostępu */ } renderSide(); return; }
     const item = t.closest("#lead-list [data-id], #side [data-id]"); if (item) { openLead(Number(item.dataset.id)); return; }
     if (t.closest("#tab-todo")) { tab = "todo"; paintTabs(); renderList(); return; }
     if (t.closest("#tab-hist")) { tab = "hist"; paintTabs(); loadHistory(); renderHistory(); return; }

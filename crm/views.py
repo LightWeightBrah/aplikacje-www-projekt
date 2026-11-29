@@ -564,7 +564,7 @@ class ActivityViewSet(
             # sprzedane produkty (tylko przy wyniku „Sprzedane”): pary (produkt, ilość)
             sale_items=[
                 (line["product"], line["quantity"], line.get("term_months"), line.get("promo", False), line.get("option", 0),
-                 line.get("low", False))
+                 line.get("low", False), line.get("fast", False))
                 for line in data.get("sale_lines", [])
             ],
             skip_reason=data.get("skip_reason", ""),

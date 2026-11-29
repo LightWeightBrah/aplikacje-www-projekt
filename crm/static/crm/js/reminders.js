@@ -38,6 +38,7 @@ CRM.initReminders = function initReminders() {
   });
   let memSeen = {}, memBrowser = null, memCfg = null;   // zapas, gdy localStorage jest niedostępny
   let cache = [];   // ostatnio pobrane leady z terminem (zaległe + w oknie)
+  let loaded = false;   // czy serwer już raz odpowiedział (do tego czasu nie ruszamy licznika ani kart)
 
   /* ---------- ustawienia ---------- */
   function cfg() {
@@ -342,9 +343,14 @@ CRM.initReminders = function initReminders() {
 
   /* ---------- ocena, co jest „do zrobienia” (co sekundę, bez zapytań do serwera) ---------- */
   function evaluate() {
+    // Zanim serwer odpowie po przejściu na inną zakładkę, lista jest pusta: licznik zostaje taki, jaki był
+    // (zapamiętany z poprzedniej strony), zamiast na chwilę zniknąć i mignąć (na hostingu odpowiedź trwa dłużej)
+    if (!loaded) return;
     const c = cfg(), now = Date.now();
     const active = cache.filter((l) => dueMs(l) <= now + c.lead * 1000);   // zaległe + w oknie „przed terminem”
-    paintCount(active.length);   // licznik zostaje także przy wyłączonych przypomnieniach
+    // licznik (czerwona plakietka „Kalendarz”) zostaje także przy wyłączonych przypomnieniach; liczy tylko kontakty
+    // umówione z klientem – ponowne próby (jeszcze nie rozmawialiśmy) go nie pompują
+    paintCount(active.filter((l) => !isSoft(l)).length);
 
     if (!c.enabled) { box.querySelectorAll(".reminder:not(.sample)").forEach(closeCard); return; }
 
@@ -389,6 +395,7 @@ CRM.initReminders = function initReminders() {
       if (!r.ok) return;
       const d = await r.json();
       cache = [...(d.overdue || []), ...(d.upcoming || [])];
+      loaded = true;
       evaluate();
     } catch { /* chwilowy brak sieci: spróbujemy za 30 s */ }
     finally {

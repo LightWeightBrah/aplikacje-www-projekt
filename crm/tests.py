@@ -77,6 +77,31 @@ class AuthAndPermissionTests(CrmTestBase):
         response = self.client.get("/api/my-leads/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
+    # Token ma dodatkowe dane (custom claims): login i rolę
+    def test_jwt_token_has_custom_claims(self):
+        from rest_framework_simplejwt.tokens import AccessToken
+
+        response = self.client.post("/api/token/", {"username": "manager1", "password": "haslo12345"}, format="json")
+        token = AccessToken(response.data["access"])
+        self.assertEqual((token["username"], token["role"]), ("manager1", "manager"))
+
+    # Filtry zakresowe (gte / lte): termin kontaktu od–do i liczba prób
+    def test_range_filters(self):
+        from datetime import timedelta
+
+        soon = self.make_lead(owner=self.agent1, phone="555900001")
+        later = self.make_lead(owner=self.agent1, phone="555900002")
+        now = timezone.now()
+        Lead.objects.filter(pk=soon.pk).update(next_contact_at=now + timedelta(hours=1), attempts_count=3)
+        Lead.objects.filter(pk=later.pk).update(next_contact_at=now + timedelta(days=3), attempts_count=0)
+        api = self.api(self.manager)
+        to = (now + timedelta(days=1)).isoformat().replace("+", "%2B")
+        ids = {r["id"] for r in api.get(f"/api/leads/?next_contact_to={to}").data["results"]}
+        self.assertIn(soon.pk, ids)
+        self.assertNotIn(later.pk, ids)
+        ids = {r["id"] for r in api.get("/api/leads/?attempts_min=2&attempts_max=5").data["results"]}
+        self.assertEqual(ids & {soon.pk, later.pk}, {soon.pk})
+
     # Użytkownik bez roli Agent/Manager dostaje 403
     def test_user_without_role_gets_403(self):
         response = self.api(self.no_role).get("/api/leads/")
@@ -1045,6 +1070,20 @@ class ExcelImportTests(CrmTestBase):
         return self.api(user or self.manager).post(
             "/api/batches/import/", {"file": upload, **extra}, format="multipart"
         )
+
+    # Plik z polskimi literami zepsutymi przez złe kodowanie („SKĹ\x81AD”, „UsĹ‚ugi”) – import je naprawia
+    def test_import_fixes_broken_polish_letters(self):
+        broken = lambda s: "".join(chr(b) if b in (0x81, 0x83, 0x88, 0x90, 0x98) else bytes([b]).decode("cp1250")
+                                   for b in s.encode("utf-8"))
+        upload = make_xlsx([[broken("Łukasz Nowak"), "600 100 300", "", broken("Usługi Remontowo-Budowlane Żółw"),
+                             "", "", "", "Łódź"]])
+        self.assertEqual(self.do_import(upload, name="Zepsute litery").status_code, status.HTTP_201_CREATED)
+        lead = Lead.objects.get(batch__name="Zepsute litery")
+        self.assertEqual(lead.contact_name, "Łukasz Nowak")
+        self.assertEqual(lead.company.name, "Usługi Remontowo-Budowlane Żółw")
+        from .excel import fix_mojibake
+        for good in ("Café Müller", "Źdźbło żółć", "ABC-DACH"):
+            self.assertEqual(fix_mojibake(good), good)
 
     # Agent nie może importować
     def test_agent_cannot_import(self):

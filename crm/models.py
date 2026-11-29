@@ -3,6 +3,11 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 
+from decimal import Decimal
+
+# kolejny numer z prędkością jak numer główny (zamiast 30 Mb/s) kosztuje o 10 zł więcej (wzornik 11.7)
+FAST_EXTRA = Decimal("10")
+
 
 class Product(models.Model):
     name = models.CharField(max_length=120, unique=True)
@@ -84,22 +89,24 @@ class Product(models.Model):
         option = int(option or 0)
         return choices[option] if 0 <= option < len(choices) else choices[0]
 
-    def extra_for(self, low=False):
-        """Cena każdego kolejnego numeru: zwykła albo tańsza opcja (gdy taryfa ją ma i agent ją wybrał)."""
-        if low and self.extra_price and self.extra_price_low is not None:
-            return self.extra_price_low
-        return self.extra_price
+    def extra_for(self, low=False, fast=False):
+        """Cena każdego kolejnego numeru: zwykła albo tańsza opcja (gdy taryfa ją ma i agent ją wybrał).
+        fast = kolejne numery z prędkością jak numer główny zamiast 30 Mb/s: +10 zł za numer (wzornik 11.7)."""
+        price = self.extra_price_low if low and self.extra_price and self.extra_price_low is not None else self.extra_price
+        if fast and self.extra_price:
+            price += FAST_EXTRA
+        return price
 
-    def monthly_total(self, quantity=1, promo=False, option=0, low=False):
+    def monthly_total(self, quantity=1, promo=False, option=0, low=False, fast=False):
         """Wartość miesięczna: pierwszy numer (z promocją albo bez) + kolejne numery po extra_price."""
         quantity = max(int(quantity or 1), 1)
         choice = self.promo_choice(option) if promo else None
         first = choice["price"] if choice else self.price
         if self.extra_price:
-            return first + (quantity - 1) * self.extra_for(low)
+            return first + (quantity - 1) * self.extra_for(low, fast)
         return first * quantity
 
-    def promo_months_total(self, quantity=1, option=0, low=False):
+    def promo_months_total(self, quantity=1, option=0, low=False, fast=False):
         """Opłata miesięczna w miesiącach promocji. Taryfa komórkowa: promocja dotyczy tylko numeru głównego
         (pierwszego), kolejne numery płacą od początku (wzornik 11.6); inne usługi: cena promocyjna × ilość."""
         from decimal import Decimal
@@ -108,7 +115,7 @@ class Product(models.Model):
         choice = self.promo_choice(option)
         month_price = choice["month_price"] if choice else Decimal("0")
         if self.extra_price:
-            return month_price + (quantity - 1) * self.extra_for(low)
+            return month_price + (quantity - 1) * self.extra_for(low, fast)
         return month_price * quantity
 
     class Meta:
@@ -726,6 +733,14 @@ class DialerPairing(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     used = models.BooleanField(default=False)
 
+    class Meta:
+        verbose_name = "Kod parowania telefonu"
+        verbose_name_plural = "Kody parowania telefonów"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Kod {self.code} ({self.user})"
+
 
 class CallRequest(models.Model):
     """Połączenie zlecone z CRM: telefon je wybiera i odsyła wynik (czy odebrał, ile trwało).
@@ -764,6 +779,9 @@ class CallRequest(models.Model):
         verbose_name = "Połączenie z dialera"
         verbose_name_plural = "Połączenia z dialera"
         ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.phone} – {self.get_state_display()}"
 
 
 class RecordingConfig(models.Model):
@@ -960,19 +978,24 @@ class ActivationCode(models.Model):
         verbose_name = "Kod aktywacji urządzenia"
         verbose_name_plural = "Kody aktywacji urządzeń"
 
+    def __str__(self):
+        return f"Kod aktywacji z {self.created_at:%d.%m.%Y %H:%M}" if self.created_at else "Kod aktywacji"
+
 
 class IncomingSms(models.Model):
     """SMS, który przyszedł na telefon agenta z dialerem – tylko dotyczący klientów z CRM.
 
     - „od klienta”: z numeru klienta (np. klient przysłał e-mail SMS-em),
     - „dostępny”: wiadomość od sieci, że numer klienta jest już dostępny / włączony (można dzwonić),
-    - „informacja”: inna wiadomość od sieci o numerze klienta (np. „dzwonił do Ciebie”).
+    - „informacja”: inna wiadomość od sieci o numerze klienta (np. „dzwonił do Ciebie”),
+    - „automatyczna”: odpowiedź wysłana sama z telefonu klienta („nie mogę teraz odebrać”).
     Inne SMS-y (prywatne, reklamy) nie są zapisywane. Kasowane po SMS_KEEP_DAYS dniach (crm/phone.py)."""
 
     class Kind(models.TextChoices):
         CLIENT = "client", "Od klienta"
         AVAILABLE = "available", "Numer już dostępny"
         INFO = "info", "Informacja od sieci"
+        AUTO = "auto", "Automatyczna odpowiedź"
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="incoming_sms")
     lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name="incoming_sms")
@@ -1008,3 +1031,6 @@ class SharedFile(models.Model):
     class Meta:
         verbose_name = "Plik na telefon"
         verbose_name_plural = "Pliki na telefon"
+
+    def __str__(self):
+        return self.name

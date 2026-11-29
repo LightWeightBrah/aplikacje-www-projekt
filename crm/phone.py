@@ -32,6 +32,18 @@ SAME_CALL = timedelta(seconds=120)   # wpis z rejestru ≈ połączenie zlecone 
 
 # Wiadomość od sieci, że numer, pod który dzwoniłeś, już jest dostępny (różne sieci piszą różnie)
 AVAILABLE_WORDS = re.compile(r"dost[eę]pn|osi[aą]galn|zasi[eę]g|w[lł][aą]czy[lł]|aktywn|available", re.IGNORECASE)
+# Powiadomienia sieci przychodzą często Z NUMERU KLIENTA („W trakcie rozmowy użytkownik tego numeru próbował się do
+# Ciebie dodzwonić…”, „Użytkownik tego numeru jest już dostępny”) – to nie klient pisze, więc rozpoznajemy je po treści
+NETWORK_WORDS = re.compile(
+    r"u[żz]ytkownik\w* tego numeru|abonent\w* (tego )?numeru|pr[oó]bowa[lł]\w* si[eę] (do ciebie )?dodzwoni"
+    r"|ostatnie po[lł][aą]czenie mia[lł]o miejsce|(jest|by[lł]) (ju[żz]|ponownie|znowu) (dost[eę]pn|osi[aą]galn|w zasi[eę]gu)"
+    r"|zostawi[lł]\w* wiadomo[sś][cć] (na poczcie|g[lł]osow)|missed call|is now available", re.IGNORECASE)
+# Odpowiedź wysłana sama z telefonu klienta (odrzucenie połączenia z wiadomością, tryb „za kierownicą”)
+AUTO_REPLY_WORDS = re.compile(
+    r"nie mog[eę] (teraz |w tej chwili |aktualnie )?(odebra[cć]|rozmawia[cć])|oddzwoni[eę] (p[oó][zź]niej|wkr[oó]tce|jak)"
+    r"|prosz[eę] o (wiadomo[sś][cć] )?sms|jestem (teraz |aktualnie )?(zaj[eę]t|na spotkaniu|w drodze|za kierownic|niedost[eę]pn)"
+    r"|prowadz[eę] (samoch[oó]d|auto)|can'?t talk|cannot talk|call you (back|later)|i'?m (busy|driving)", re.IGNORECASE)
+AUTO_REPLY_MAX = 200   # dłuższy SMS to już klient coś pisze sam
 NUMBER_IN_TEXT = re.compile(r"(?<!\d)(?:\+?48[\s-]?)?(\d{3}[\s-]?\d{3}[\s-]?\d{3})(?!\d)")
 EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
@@ -177,6 +189,15 @@ def _leads_in_text(user, text):
             yield lead
 
 
+def sms_kind(text, from_client):
+    """Rodzaj SMS-a: z numeru klienta może przyjść też powiadomienie sieci albo automatyczna odpowiedź jego telefonu."""
+    if NETWORK_WORDS.search(text) or not from_client:
+        return IncomingSms.Kind.AVAILABLE if AVAILABLE_WORDS.search(text) else IncomingSms.Kind.INFO
+    if len(text) <= AUTO_REPLY_MAX and AUTO_REPLY_WORDS.search(text):
+        return IncomingSms.Kind.AUTO
+    return IncomingSms.Kind.CLIENT
+
+
 def receive_sms(device, sender, text, at_ms=None):
     """SMS na telefonie agenta: zapisujemy tylko od klienta z CRM albo od sieci o numerze klienta."""
     user = device.user
@@ -185,12 +206,13 @@ def receive_sms(device, sender, text, at_ms=None):
         return None
     at = _from_ms(at_ms) if at_ms else timezone.now()
     IncomingSms.objects.filter(created_at__lt=timezone.now() - timedelta(days=SMS_KEEP_DAYS)).delete()
-    lead, kind = None, IncomingSms.Kind.CLIENT
+    lead = None
     if len(_local_phone(sender)) >= 9:
         lead = match_lead(user, sender)
+    from_client = lead is not None
     if lead is None:
         lead = next(iter(_leads_in_text(user, text)), None)
-        kind = IncomingSms.Kind.AVAILABLE if AVAILABLE_WORDS.search(text) else IncomingSms.Kind.INFO
+    kind = sms_kind(text, from_client)
     if lead is None:
         return None
     try:
@@ -201,7 +223,8 @@ def receive_sms(device, sender, text, at_ms=None):
     hour = timezone.localtime(at).strftime("%H:%M")
     note = {IncomingSms.Kind.CLIENT: f"SMS od klienta ({hour}): „{text}”",
             IncomingSms.Kind.AVAILABLE: f"Sieć ({hour}): numer klienta jest już dostępny – można dzwonić. „{text}”",
-            IncomingSms.Kind.INFO: f"SMS od sieci o numerze klienta ({hour}): „{text}”"}[kind]
+            IncomingSms.Kind.INFO: f"SMS od sieci o numerze klienta ({hour}): „{text}”",
+            IncomingSms.Kind.AUTO: f"Automatyczna odpowiedź z telefonu klienta ({hour}): „{text}”"}[kind]
     # wpis bez autora: SMS przychodzi także poza pracą, a wpis agenta liczyłby się jako praca
     Activity.objects.create(lead=lead, agent=None, outcome=Activity.Outcome.NOTE, note=note[:2000])
     return sms

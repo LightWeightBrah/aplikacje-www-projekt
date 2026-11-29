@@ -408,7 +408,8 @@ def add_sale_items(activity, lines):
         choice = product.promo_choice(option, config.promo_label) if len(line) > 3 and line[3] else None
         promo = choice is not None
         low = bool(line[5]) if len(line) > 5 else False
-        total = product.monthly_total(quantity, promo, option, low)
+        fast = bool(line[6]) if len(line) > 6 else False
+        total = product.monthly_total(quantity, promo, option, low, fast)
         commission = (total * config.multiplier(term)).quantize(Decimal("0.01")) if term else Decimal("0.00")
         items.append(SaleItem(
             activity=activity,

@@ -489,12 +489,12 @@ def _money(value):
     return f"{value:,.2f}".replace(",", " ").replace(".", ",") + " zł"
 
 
-def offer_numbers(product, quantity, term, promo, config=None, option=0, low=False):
+def offer_numbers(product, quantity, term, promo, config=None, option=0, low=False, fast=False):
     """(zobowiązanie miesięczne, prowizja) dla wybranej taryfy (option = która promocja z listy,
     low = tańsza cena kolejnych numerów, np. 15 zł zamiast 25 zł)."""
     config = config or OfferConfig.get()
     promo = bool(promo) and product.promo_choice(option) is not None
-    monthly = product.monthly_total(quantity, promo, option, low)
+    monthly = product.monthly_total(quantity, promo, option, low, fast)
     return monthly, (monthly * config.multiplier(term)).quantize(Decimal("0.01"))
 
 
@@ -515,18 +515,19 @@ def line_numbers(config, line):
     product, quantity, term = line["product"], max(int(line.get("quantity") or 1), 1), int(line["term"])
     option = int(line.get("option") or 0)
     low = bool(line.get("low")) and quantity > 1 and product.extra_price_low is not None and bool(product.extra_price)
+    fast = bool(line.get("fast")) and quantity > 1 and _speed_options(product)
     promo = bool(line.get("promo")) and product.promo_choice(option) is not None   # TV S nie ma promocji
-    monthly, commission = offer_numbers(product, quantity, term, promo, config, option, low)
+    monthly, commission = offer_numbers(product, quantity, term, promo, config, option, low, fast)
     label, months, first, average = "", 0, None, None
     if promo:
         label, months, _month_price = promo_terms(config, product, option)
         if 0 < months < term:
             # komórkowe: w promocji gratis jest tylko numer główny, kolejne numery płacą od początku
-            first = product.promo_months_total(quantity, option, low).quantize(Decimal("0.01"))
+            first = product.promo_months_total(quantity, option, low, fast).quantize(Decimal("0.01"))
             average = ((first * months + monthly * (term - months)) / term).quantize(Decimal("0.01"))
     return {"product": product, "quantity": quantity, "term": term, "promo": promo, "option": option if promo else 0,
             "label": label, "months": months, "first": first, "monthly": monthly, "commission": commission,
-            "average": average, "low": low, "extra": product.extra_for(low)}
+            "average": average, "low": low, "fast": fast, "extra": product.extra_for(low, fast)}
 
 
 def _per_number(product):
@@ -581,13 +582,13 @@ def _line_text(n):
         lines.append(f"Opłata miesięczna: {_money(n['monthly'])} netto")
     if per_number and quantity > 1:
         lines += [f"Pierwszy numer: {_money(_first_number(n))} netto{_first_gratis(n)}",
-                  f"Każdy kolejny numer ({_extra_range(quantity)}): {_money(n['extra'])} netto"]
+                  f"Każdy kolejny numer ({_extra_range(quantity)}): {_money(n['extra'])} netto {_extra_speed(n)}".strip()]
     if not per_number and n["first"] is not None:   # np. światłowód 12 miesięcy po 10 zł
         lines.append(f"Przez pierwsze {n['months']} miesięcy: {_money(n['first'])} netto miesięcznie, "
                      f"od {n['months'] + 1}. miesiąca: {_money(n['monthly'])} netto")
     if n["average"] is not None:
         lines.append(f"Średni miesięczny koszt w okresie {term} miesięcy: {_money(n['average'])} netto")
-    features = [f.strip() for f in product.features.splitlines() if f.strip()]
+    features = _features(n)
     if features:
         lines += ["", "W ofercie:"] + [f"• {f}" for f in features]
     if per_number and _more_numbers(product):
@@ -625,7 +626,50 @@ def _more_numbers(product):
     if not prices:
         return ""
     words = "/".join(f"{p:.2f}".replace(".00", "").replace(".", ",") for p in prices)
-    return f"Każdy kolejny numer można dobrać w dalszym czasie za {words} zł netto miesięcznie."
+    if not _speed_options(product):
+        return f"Każdy kolejny numer można dobrać w dalszym czasie za {words} zł netto miesięcznie."
+    return (f"Każdy kolejny numer można dobrać w dalszym czasie za {words} zł netto miesięcznie "
+            f"(prędkość {SLOW_SPEED}, a z prędkością taką jak na numerze głównym – o 10 zł więcej).")
+
+
+SLOW_SPEED = "30 Mb/s"   # kolejne numery bez dopłaty (wzornik 11.7)
+
+
+def _main_speed(product):
+    """Prędkość numeru głównego z punktu oferty „Prędkość internetu: 150 Mb/s” (None – taryfa go nie ma)."""
+    for f in (product.features or "").splitlines():
+        head, sep, rest = f.partition(":")
+        if sep and head.strip().lower() == "prędkość internetu":
+            return rest.strip()
+    return None
+
+
+def _speed_options(product):
+    """Taryfy S–VIP: kolejne numery 30 Mb/s albo (+10 zł) z prędkością numeru głównego. JUMP, KP – bez tego."""
+    return bool(product.extra_price) and _main_speed(product) is not None
+
+
+def _extra_speed(n):
+    if not _speed_options(n["product"]):
+        return ""
+    return f"– prędkość {_main_speed(n['product']) if n.get('fast') else SLOW_SPEED}"
+
+
+def _features(n):
+    """Punkty oferty. Przy kilku numerach (wzornik 11.7) roaming i prędkość mówią, ile ma numer główny, a ile kolejne."""
+    product = n["product"]
+    out = [f.strip() for f in product.features.splitlines() if f.strip()]
+    if not (_speed_options(product) and n["quantity"] > 1):
+        return out
+    main = _main_speed(product)
+    for i, f in enumerate(out):
+        head = f.partition(":")[0].strip().lower()
+        if head == "roaming w ue":
+            out[i] = "Roaming w UE: 23 GB na numerze głównym, 19 GB na każdym kolejnym numerze"
+        elif head == "prędkość internetu":
+            out[i] = (f"Prędkość internetu: {main} na każdym numerze" if n.get("fast")
+                      else f"Prędkość internetu: {main} na numerze głównym, {SLOW_SPEED} na każdym kolejnym numerze")
+    return out
 
 
 def build_offer(config, lead, agent, lines, client_email):
@@ -683,16 +727,14 @@ def _line_html(n):
         parts.append(f"<p {bold}>Opłata miesięczna{f' za {quantity} szt.' if quantity > 1 else ''}: {_money(n['monthly'])} netto</p>")
     if per_number and quantity > 1:
         parts.append(f'<p style="margin:0 0 4px;font-weight:700">Pierwszy numer: {_money(_first_number(n))} netto{_first_gratis(n)}</p>'
-                     f"<p {bold}>Każdy kolejny numer ({_extra_range(quantity)}): {_money(n['extra'])} netto</p>")
+                     f"<p {bold}>Każdy kolejny numer ({_extra_range(quantity)}): {(_money(n['extra']) + ' netto ' + _extra_speed(n)).strip()}</p>")
     if not per_number and n["first"] is not None:
         parts.append(f"<p {bold}>Przez pierwsze {n['months']} miesięcy: {_money(n['first'])} netto miesięcznie, "
                      f"od {n['months'] + 1}. miesiąca: {_money(n['monthly'])} netto</p>")
     if n["average"] is not None:
         parts.append(f"<p {bold}>Średni miesięczny koszt w okresie {term} miesięcy: {_money(n['average'])} netto</p>")
     items = []
-    for feature in (f.strip() for f in product.features.splitlines()):
-        if not feature:
-            continue
+    for feature in _features(n):
         head, sep, rest = feature.partition(":")
         text = f"<strong>{escape(head)}:</strong>{escape(rest)}" if sep and rest.strip() else escape(feature)
         items.append(f'<li style="margin:5px 0">{text}</li>')
@@ -793,7 +835,7 @@ def create_offer(lead, agent, lines, client_email, next_contact_at, next_contact
     letter = offer_letter_html(config, lines)
     stored = [{"product": n["product"].pk, "product_name": n["product"].name, "quantity": n["quantity"],
                "term_months": n["term"], "promo": n["promo"], "option": n["option"], "promo_label": n["label"],
-               "low": n["low"], "monthly": str(n["monthly"])} for n in numbers]
+               "low": n["low"], "fast": n["fast"], "monthly": str(n["monthly"])} for n in numbers]
     default_note = " + ".join(f"{n['product'].name} ×{n['quantity']}, {n['term']} mies." for n in numbers)
     with transaction.atomic():
         if client_email and client_email != lead.email:
@@ -832,7 +874,7 @@ def create_offer(lead, agent, lines, client_email, next_contact_at, next_contact
 
 PAIRING_MINUTES = 10
 DEVICE_ONLINE_SECONDS = 40
-LATEST_DIALER = "1.7"   # wersja w downloads/solid-dialer.apk (dialer-android/app/build.gradle)
+LATEST_DIALER = "1.8"   # wersja w downloads/solid-dialer.apk (dialer-android/app/build.gradle)
 CALL_PICKUP_SECONDS = 120
 
 

@@ -189,6 +189,28 @@ class Template116Tests(CrmTestBase):
                                        format="json")
         self.assertEqual(r.data["monthly_total"], "60.00")   # 45 + 15
 
+    def test_template_117_extra_numbers_speed(self):
+        """Wzornik 11.7: kolejne numery 30 Mb/s albo z prędkością numeru głównego za +10 zł; roaming 23 / 19 GB."""
+        from .work import offer_letter_html
+
+        fast = self.line("M", quantity=3, fast=True)
+        self.assertEqual((fast["monthly"], fast["extra"]), (Decimal("155.00"), Decimal("35.00")))   # 85 + 2 × 35
+        html = offer_letter_html(self.config, [{"product": Product.objects.get(name="M"), "quantity": 2, "term": 24,
+                                                "promo": False, "fast": False}])
+        self.assertIn("Każdy kolejny numer (2.): 25,00 zł netto – prędkość 30 Mb/s", html)
+        self.assertIn("23 GB na numerze głównym, 19 GB na każdym kolejnym numerze", html)
+        self.assertIn("150 Mb/s na numerze głównym, 30 Mb/s na każdym kolejnym numerze", html)
+        self.assertIn("o 10 zł więcej", html)
+        one = offer_letter_html(self.config, [{"product": Product.objects.get(name="M"), "quantity": 1, "term": 24, "promo": False}])
+        self.assertNotIn("19 GB", one)
+        self.assertEqual(self.line("M", fast=True)["monthly"], Decimal("85.00"))   # jeden numer – dopłata nie dotyczy
+
+    def test_m100_can_be_sold_without_promo(self):
+        m100 = self.line("M100", quantity=1)
+        self.assertEqual(m100["monthly"], Decimal("55.00"))
+        no = self.line("M100", promo=False)
+        self.assertEqual((no["promo"], no["first"], no["average"]), (False, None, None))
+
 
 class SportAddonTests(Template116Tests):
     """CANAL+ SUPER SPORT tylko jako dodatek do Magenta TV M albo L."""
