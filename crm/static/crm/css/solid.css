@@ -548,6 +548,8 @@ body:has(.undo-bar) .toast{bottom:calc(var(--dialbar-h, 0px) + 96px)}
 /* wybór promocji i rodzaju budynku (światłowód) */
 .w-promos{flex-wrap:wrap}.w-promo-none{color:var(--muted);font-size:.86rem;padding:.35rem 0}
 #f-promo-row{margin-bottom:.8rem}
+/* „Prędkość kolejnych numerów” (wzornik 11.7): ten sam odstęp co między wierszami nad nim */
+#f-fast-row{margin-top:.8rem}
 .w-home{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}.w-home>span{font-size:.82rem;color:var(--muted);font-weight:600}
 .w-fiber-note{margin:.3rem 0 0;font-size:.8rem;color:var(--muted)}
 .w-chip.plan em{display:block;font-style:normal;font-size:.74rem;font-weight:600;color:var(--brand-text);margin-top:.1rem}

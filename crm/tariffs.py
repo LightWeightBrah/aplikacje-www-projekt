@@ -34,18 +34,31 @@ def fiber(speed):
     )
 
 
-def mobile_info(speed, eu_minutes):
-    """Ściąga dla agenta (nie trafia do oferty) – z materiałów szkoleniowych Magenta Biznes."""
+def _zl(value):
+    return f"{value:.2f}".replace(".00", "").replace(".", ",") + " zł"
+
+
+def mobile_info(speed, eu_minutes, price=None, promo_price=None):
+    """Ściąga dla agenta (nie trafia do oferty) – z materiałów szkoleniowych Magenta Biznes i wzornika ofert 11.7."""
+    lines = []
+    if price is not None and promo_price is not None:
+        if promo_price == price:
+            lines.append(f"Cennik (wzornik 11.7, netto): {_zl(price)} z promocją i bez – „6 miesięcy gratis” "
+                         "to tu po prostu 6 miesięcy za 0 zł, potem ta sama cena")
+        else:
+            lines.append(f"Cennik (wzornik 11.7, netto): bez promocji {_zl(price)}, z „6 miesięcy gratis” "
+                         f"{_zl(promo_price)} od 7. miesiąca")
     return features(
+        *lines,
         f"Prędkość internetu na karcie internetowej (KI): {speed}",
-        "Pierwszy numer (Kontrakt Podstawowy): internet 150 Mb/s",
-        "Kolejny numer (Kontrakt Dodatkowy) za 25 zł: internet 30 Mb/s; za 35 zł: 150 Mb/s; KD Plus za 50 zł: 300 Mb/s i 27 GB w UE",
+        "Pierwszy numer (Kontrakt Podstawowy): internet 150 Mb/s, roaming w UE 23 GB",
+        "Kolejny numer (Kontrakt Dodatkowy) za 25 zł: internet 30 Mb/s i 19 GB w UE. Z prędkością jak numer główny "
+        "(150 Mb/s): +10 zł, czyli 35 zł – w ofercie „Prędkość kolejnych numerów”. KD Plus za 50 zł: 300 Mb/s i 27 GB w UE",
         f"Minuty do UE (połączenia z Polski na numery w innych krajach UE): {eu_minutes} na karcie, "
         "na numerach 100 (bez telefonu) albo 200 (z telefonem); kraje spoza UE nie wchodzą w pakiet",
         "Promocja „6 miesięcy gratis”: przez 6 miesięcy 0 zł za numer główny (pierwszy), kolejne numery płatne "
-        "od początku; potem cena standardowa",
-        "Kolejny numer (2., 3., …) w tej taryfie: +25 zł netto (Kontrakt Dodatkowy). Klient chce tańsze numery? "
-        "Dodaj w ofercie osobną usługę „JUMP proFirma XS” (15 zł za numer, 10 GB)",
+        "od początku; potem cena z promocją",
+        "Klient chce tańsze numery? Dodaj w ofercie osobną usługę „JUMP proFirma XS” (15 zł za numer, 10 GB)",
         "Nie łączyć negocjowanych cen KP ze zniżką 6×0 na karcie internetowej",
     )
 
@@ -159,8 +172,8 @@ def fiber_extra(home):
             "info": fiber_info(home), "promos": []}
 
 
-def mobile_extra(speed, eu_minutes):
-    return {"info": mobile_info(speed, eu_minutes), "extra_price_low": EXTRA_LOW}
+def mobile_extra(speed, eu_minutes, price=None, promo_price=None):
+    return {"info": mobile_info(speed, eu_minutes, price, promo_price), "extra_price_low": EXTRA_LOW}
 
 
 def tv_extra(plan):
@@ -177,11 +190,12 @@ STANDARD_TARIFFS = (
     # Komórkowe – przeniesienie numerów
     ("S", D("45"), D("50"), D("25"),
      mobile("50 GB przez pierwsze 3 miesiące, następnie 40 GB (internet współdzielony)", "40 GB"),
-     mobile_extra("150 Mb/s", 50)),
-    ("M100", D("55"), D("55"), D("25"), mobile("100 GB (internet współdzielony)", "100 GB"), mobile_extra("150 Mb/s", 50)),
-    ("M", D("70"), D("85"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("150 Mb/s", 100)),
-    ("L", D("85"), D("105"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("300 Mb/s", 200)),
-    ("VIP", D("105"), D("140"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("bez limitu", 500)),
+     mobile_extra("150 Mb/s", 50, D("45"), D("50"))),
+    ("M100", D("55"), D("55"), D("25"), mobile("100 GB (internet współdzielony)", "100 GB"),
+     mobile_extra("150 Mb/s", 50, D("55"), D("55"))),
+    ("M", D("70"), D("85"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("150 Mb/s", 100, D("70"), D("85"))),
+    ("L", D("85"), D("105"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("300 Mb/s", 200, D("85"), D("105"))),
+    ("VIP", D("105"), D("140"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("bez limitu", 500, D("105"), D("140"))),
     # Sam numer głosowy (Kontrakt Podstawowy + kolejne Kontrakty Dodatkowe) i najtańszy numer – z maila po szkoleniu
     ("Kontrakt Podstawowy", D("40"), D("40"), D("25"), kp_features(),
      {"promo_label": "6 miesięcy za 0 zł", "promo_months": 6, "promo_month_price": D("0"), "info": kp_info()}),

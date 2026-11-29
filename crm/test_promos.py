@@ -205,6 +205,19 @@ class Template116Tests(CrmTestBase):
         self.assertNotIn("19 GB", one)
         self.assertEqual(self.line("M", fast=True)["monthly"], Decimal("85.00"))   # jeden numer – dopłata nie dotyczy
 
+    def test_agent_info_matches_template_117(self):
+        """Ściąga dla agenta: cennik z promocją i bez, 19 GB w UE, +10 zł za pełną prędkość kolejnych numerów."""
+        import importlib
+
+        m100, l_plan = Product.objects.get(name="M100"), Product.objects.get(name="L")
+        self.assertIn("55 zł z promocją i bez", m100.info)
+        self.assertIn("bez promocji 85 zł, z „6 miesięcy gratis” 105 zł", l_plan.info)
+        self.assertIn("19 GB w UE", l_plan.info)
+        self.assertIn("+10 zł, czyli 35 zł", l_plan.info)
+        rule = importlib.import_module("crm.migrations.0045_mobile_info_11_7").generated
+        self.assertTrue(rule(l_plan.info))
+        self.assertFalse(rule(l_plan.info + "\nWłasna uwaga managera"))   # poprawiona ręcznie – zostaje
+
     def test_m100_can_be_sold_without_promo(self):
         m100 = self.line("M100", quantity=1)
         self.assertEqual(m100["monthly"], Decimal("55.00"))
