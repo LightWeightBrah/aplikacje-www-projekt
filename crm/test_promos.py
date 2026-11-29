@@ -133,8 +133,8 @@ class Template116Tests(CrmTestBase):
                                           "promo": True, **extra})
 
     def test_new_prices_from_template(self):
-        self.assertEqual(Product.objects.get(name="M100").promo_price, Decimal("55"))
-        prices = {p.name: p.price for p in Product.objects.filter(name__startswith="Światłowód")}
+        self.assertEqual(Product.objects.get(name="M100").promo_price, Decimal("65"))
+        prices ={p.name: p.price for p in Product.objects.filter(name__startswith="Światłowód")}
         self.assertEqual(prices["Światłowód M – blok"], Decimal("55"))
         self.assertEqual(prices["Światłowód VIP – dom"], Decimal("120"))
         self.assertEqual(Product.objects.get(name="M").extra_price_low, Decimal("15"))
@@ -210,7 +210,7 @@ class Template116Tests(CrmTestBase):
         import importlib
 
         m100, l_plan = Product.objects.get(name="M100"), Product.objects.get(name="L")
-        self.assertIn("55 zł z promocją i bez", m100.info)
+        self.assertIn("bez promocji 55 zł, z „6 miesięcy gratis” 65 zł", m100.info)
         self.assertIn("bez promocji 85 zł, z „6 miesięcy gratis” 105 zł", l_plan.info)
         self.assertIn("19 GB w UE", l_plan.info)
         self.assertIn("+10 zł, czyli 35 zł", l_plan.info)
@@ -218,11 +218,27 @@ class Template116Tests(CrmTestBase):
         self.assertTrue(rule(l_plan.info))
         self.assertFalse(rule(l_plan.info + "\nWłasna uwaga managera"))   # poprawiona ręcznie – zostaje
 
-    def test_m100_can_be_sold_without_promo(self):
+    def test_m100_with_and_without_promo(self):
+        """M100: bez promocji 55 zł, z „6 miesięcy gratis” 6 × 0 zł, potem 65 zł."""
         m100 = self.line("M100", quantity=1)
-        self.assertEqual(m100["monthly"], Decimal("55.00"))
+        self.assertEqual((m100["monthly"], m100["first"]), (Decimal("65.00"), Decimal("0.00")))
+        self.assertEqual(m100["average"], Decimal("48.75"))   # 18 × 65 / 24
         no = self.line("M100", promo=False)
-        self.assertEqual((no["promo"], no["first"], no["average"]), (False, None, None))
+        self.assertEqual((no["promo"], no["monthly"], no["first"], no["average"]), (False, Decimal("55.00"), None, None))
+
+    def test_migration_fixes_m100_promo_price(self):
+        import importlib
+
+        from django.apps import apps
+
+        Product.objects.filter(name="M100").update(promo_price=Decimal("55"), info="Cennik (wzornik 11.7, netto): stary")
+        importlib.import_module("crm.migrations.0046_m100_promo_65").forwards(apps, None)
+        m100 = Product.objects.get(name="M100")
+        self.assertEqual(m100.promo_price, Decimal("65"))
+        self.assertIn("65 zł", m100.info)
+        Product.objects.filter(name="M100").update(promo_price=Decimal("60"))   # cena managera zostaje
+        importlib.import_module("crm.migrations.0046_m100_promo_65").forwards(apps, None)
+        self.assertEqual(Product.objects.get(name="M100").promo_price, Decimal("60"))
 
 
 class SportAddonTests(Template116Tests):

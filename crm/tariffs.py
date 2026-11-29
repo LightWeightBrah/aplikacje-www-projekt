@@ -1,4 +1,4 @@
-"""Taryfy firmowe T-Mobile z wzornika ofert zespołu (wersja 11.6): komórkowe S / M100 / M / L / VIP,
+"""Taryfy firmowe T-Mobile z wzornika ofert zespołu (wersja 11.7; M100 z promocją 65 zł): komórkowe S / M100 / M / L / VIP,
 światłowód M / L / VIP (blok i dom) i Magenta TV S / M / L.
 
 Używa ich `seed_demo` (lokalnie), przycisk „Wgraj taryfy z wzornika” na stronie „Taryfy i produkty”
@@ -191,8 +191,10 @@ STANDARD_TARIFFS = (
     ("S", D("45"), D("50"), D("25"),
      mobile("50 GB przez pierwsze 3 miesiące, następnie 40 GB (internet współdzielony)", "40 GB"),
      mobile_extra("150 Mb/s", 50, D("45"), D("50"))),
-    ("M100", D("55"), D("55"), D("25"), mobile("100 GB (internet współdzielony)", "100 GB"),
-     mobile_extra("150 Mb/s", 50, D("55"), D("55"))),
+    # M100 z promocją 65 zł jak we wzornikach 3.0 i 11.0 (11.6 / 11.7 miały 55 – pomyłka, potwierdzone 29.11.2026:
+    # w każdej innej taryfie cena z promocją jest wyższa niż bez niej)
+    ("M100", D("55"), D("65"), D("25"), mobile("100 GB (internet współdzielony)", "100 GB"),
+     mobile_extra("150 Mb/s", 50, D("55"), D("65"))),
     ("M", D("70"), D("85"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("150 Mb/s", 100, D("70"), D("85"))),
     ("L", D("85"), D("105"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("300 Mb/s", 200, D("85"), D("105"))),
     ("VIP", D("105"), D("140"), D("25"), mobile("Bez limitu", "Bez limitu"), mobile_extra("bez limitu", 500, D("105"), D("140"))),
