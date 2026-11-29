@@ -16,6 +16,30 @@ Projekt zaliczeniowy z przedmiotu **Aplikacje WWW** (UWM Olsztyn, 2026), rozwija
 
 **Licencja:** © 2026 Julian Łabanowski, wszelkie prawa zastrzeżone. Użycie tylko za pisemną zgodą autora ([`LICENSE`](LICENSE)).
 
+## Wymagania przedmiotu – gdzie są w projekcie
+
+Ściąga na prezentację: każde wymaganie z README prowadzącego i miejsce w kodzie.
+
+| Wymaganie | W projekcie |
+|---|---|
+| Python 3.13+, Django 6.1, DRF, SimpleJWT, django-filter, drf-spectacular, SQLite | `requirements.txt` |
+| 4–5 powiązanych modeli, `ForeignKey` + `OneToOneField`, walidatory, `related_name`, `on_delete`, `UniqueConstraint` | `crm/models.py` – 23 modele (np. `AgentProfile.user` i `Offer.activity` to `OneToOneField`, `WorkDay` i `IncomingSms` mają `UniqueConstraint`) |
+| `__str__()` i klasa `Meta` w każdym modelu | `crm/models.py` (wszystkie 23) |
+| `ModelSerializer`, `SerializerMethodField`, zagnieżdżone relacje | `crm/serializers.py` – np. `LeadSerializer` (pola wyliczane), `LeadDetailSerializer` (historia rozmów i przypisań w środku) |
+| Walidacja `validate_<pole>()` i `validate()` | `crm/serializers.py`, `crm/work_api.py` (np. termin follow-upu nie w przeszłości, pozycje sprzedaży) |
+| `get_serializer_class()` – osobny serializer listy i szczegółów | `LeadViewSet` w `crm/views.py` |
+| `select_related` / `prefetch_related` | `crm/views.py` (np. `LeadViewSet.queryset`) |
+| JWT: `/api/token/`, `/api/token/refresh/`, profil `/api/me/` | `config/urls.py`, `crm/me_view.py`; token ma dodatkowe dane (login, imię, rola) |
+| 2 role i widoczność w `get_queryset()` z `models.Q` | Agent i Manager; `visible_to()` w `crm/roles.py` + `OwnerScopedMixin` w `crm/views.py` |
+| Min. 2 własne klasy `BasePermission` | `crm/permissions.py` – 4 klasy, w tym `IsLeadOwnerOrManager` (własność obiektu) |
+| CRUD przez `ModelViewSet` + `DefaultRouter` | `crm/urls.py` (produkty, firmy, bazy, klienci, rozmowy, użytkownicy) |
+| Min. 2 endpointy ponad CRUD: `transaction.atomic()`, `select_for_update()`, stany/czas, agregacje | np. `POST /api/leads/next/` (losowanie w `transaction.atomic()`, 404 pusta pula / 409 zaległe oddzwonienia), `POST /api/activities/{id}/undo/` i `POST /api/my-leads/{id}/reopen/` (`select_for_update()`, cofnięcie tylko do 30 s), `GET /api/stats/` (agregacje `Count`/`Sum` w `crm/services.py`) |
+| Swagger `/api/docs/` z `@extend_schema` | `config/urls.py`, opisy w widokach |
+| `FilterSet` z filtrami zakresowymi `gte`/`lte`, wyszukiwanie, paginacja | `LeadFilter` w `crm/filters.py` (`next_contact_from/to`, `created_from/to`, `attempts_min/max`), `search_fields`, 20 na stronę |
+| Min. 5 testów `APITestCase` (200, 201, 400, 401, 403, 409) | 675 testów w `crm/tests.py` i `crm/test_*.py` |
+| README z instrukcją w venv | sekcja „Instalacja i uruchomienie” niżej |
+| Widok MVT z Labu 3 | `/crm/leads/` (szablon Django) |
+
 ## Opis biznesowy
 
 Solid CRM jest dla zespołu, który dzwoni do firm (np. z baz CEIDG i KRS) i sprzedaje usługi telekomunikacyjne dla firm: przeniesienie numerów, internet, telewizję. Są dwie role: **agenci** dzwonią, a **manager** pilnuje baz, zespołu i wyników.
@@ -173,6 +197,8 @@ Konta demo (hasło każdego: `demo12345`):
 2. Token `access` wysyłamy w nagłówku `Authorization: Bearer <access>`. Żyje 5 minut.
 3. `POST /api/token/refresh/` z `{"refresh": "..."}` zwraca nowy `access`.
 
+Token `access` ma dodatkowe dane (*custom claims*): `username`, `full_name`, `role` (`agent` / `manager`) i `is_staff` – klient API zna rolę od razu z tokena.
+
 W Swaggerze: przycisk **Authorize** i wklejenie samego tokenu `access` (bez słowa „Bearer”). Zmiana lub reset hasła unieważnia stare tokeny. Logowanie ma limit 10 prób na minutę.
 
 Telefon z Solid Dialerem nie używa JWT: po sparowaniu przedstawia się własnym tokenem w nagłówku `X-Dialer-Token`.
@@ -184,6 +210,8 @@ Telefon z Solid Dialerem nie używa JWT: po sparowaniu przedstawia się własnym
 | bez roli | nic (403) |
 | **Agent** | widzi i edytuje tylko swoich klientów i ich historię, zapisuje rozmowy i oferty, bierze „Następnego klienta”, dodaje nowe kontakty, czyta taryfy, ustawienia i „Solid info”, widzi swoje wyniki i minuty oraz (jeśli manager nie wyłączył) ranking |
 | **Manager** (grupa Manager lub superuser) | widzi wszystko, zarządza taryfami, firmami, bazami, kontami, zasadami pracy, ofertami, „Solid info” i urządzeniami, importuje bazy, przypisuje i przepisuje klientów, widzi obecność i minuty całego zespołu, włącza i wyłącza podgląd rankingu |
+
+Widoczność danych liczy `get_queryset()` z warunkiem `models.Q` (`visible_to()` w `crm/roles.py`): agent widzi swoich klientów, a w historii rozmów także rozmowy, które sam prowadził z klientem przepisanym potem innemu agentowi (`Q(lead__owner=user) | Q(agent=user)`).
 
 Własne klasy uprawnień (`crm/permissions.py`): `IsAgentOrManager`, `IsManager`, `IsManagerOrReadOnly`, `IsLeadOwnerOrManager` (dostęp do klienta i jego historii ma opiekun albo manager).
 
@@ -207,6 +235,7 @@ Praca agenta:
 |---|---|
 | `GET /api/work/next/` | najważniejszy kontakt teraz: follow-up oferty → oddzwonienie → ponowna próba → nowa firma |
 | `GET /api/work/summary/` | liczniki grup (oferty, oddzwonienia, nie odebrali, nowi), liczby dnia i postęp bazy |
+| `GET /api/work/boot/` | wszystko na otwarcie „Dzwonienia” w jednym zapytaniu (moi klienci, liczniki, terminy, „Solid info”, dzisiejsza historia, taryfy, ustawienia); każda część ze swoim statusem, te same dane co osobne endpointy |
 | `POST /api/work/contact/` | agent dodaje klienta sam (np. z polecenia); numer już w CRM → 409 z tym klientem |
 | `POST /api/leads/next/` | losuje klienta z puli dla zalogowanego agenta; opcjonalnie `?batch=<id>`; 404 gdy pula pusta, 409 gdy są zaległe oddzwonienia |
 | `POST /api/activities/` | zapisuje rozmowę i aktualizuje klienta; przy `sold` wymaga `sale_lines` |
@@ -276,6 +305,7 @@ Filtrowanie, wyszukiwanie, sortowanie i paginacja (20 na stronę):
 - `GET /api/leads/?status=callback&batch=1&product=2&owner=3`, `?pool=true`, `?overdue=true`
 - `GET /api/leads/?search=Alfa` (kontakt, telefon, e-mail, firma, NIP, KRS)
 - `GET /api/leads/?ordering=next_contact_at`
+- zakresy (`LeadFilter`, `gte`/`lte`): `?next_contact_from=2026-12-01T00:00&next_contact_to=2026-12-01T23:59` (termin kontaktu), `?created_from=…&created_to=…` (data dodania), `?attempts_min=1&attempts_max=3` (liczba prób)
 
 ## Import z Excela
 
@@ -469,7 +499,7 @@ Osobna karta **Nagrywanie rozmów**: połączenie z Dyskiem Google firmy, włąc
 
 ## Solid Dialer i hosting
 
-- **Solid Dialer** (`dialer-android/`, wersja 1.4): agent paruje telefon kodem 6 cyfr (menu konta → „Telefon (dialer)…”). „Zadzwoń” w CRM wybiera numer na telefonie, a po rozmowie aplikacja odsyła z rejestru połączeń, czy klient odebrał i ile trwała rozmowa (także rozmowy przychodzące od klientów i numery wybrane ręcznie). Ta sama aplikacja wysyła SMS-y z przypomnieniem i SMS-y „na mój telefon”, zgłasza, kto dzwoni, przekazuje SMS-y od klientów, kończy połączenie po „Rozłącz” w CRM i, gdy manager włączy nagrywanie, nagrywa rozmowy. Dzwoni się zawsze z karty SIM agenta (bez VoIP). Budowanie i instalacja: [`dialer-android/README.md`](dialer-android/README.md).
+- **Solid Dialer** (`dialer-android/`, wersja 1.8): agent paruje telefon kodem 6 cyfr (menu konta → „Telefon (dialer)…”). „Zadzwoń” w CRM wybiera numer na telefonie, a po rozmowie aplikacja odsyła z rejestru połączeń, czy klient odebrał i ile trwała rozmowa (także rozmowy przychodzące od klientów i numery wybrane ręcznie). Ta sama aplikacja wysyła SMS-y z przypomnieniem i SMS-y „na mój telefon”, zgłasza, kto dzwoni, przekazuje SMS-y od klientów, kończy połączenie po „Rozłącz” w CRM i, gdy manager włączy nagrywanie, nagrywa rozmowy. Dzwoni się zawsze z karty SIM agenta (bez VoIP). Od wersji 1.8 nagrania i rejestr połączeń obsługuje w tle, a nagrania wysyła tylko w spokojnej chwili (CRM podaje to w nagłówku `X-Upload`), więc kolejny numer wybiera się bez czekania. Budowanie i instalacja: [`dialer-android/README.md`](dialer-android/README.md).
 
   | Parowanie z CRM | Dialer gotowy do pracy |
   |---|---|
@@ -494,17 +524,17 @@ Lista leadów w szablonie Django (`/crm/leads/`, strona z Labu 3, ma tylko jasny
 python manage.py test
 ```
 
-**598 testów** `APITestCase` w dwudziestu jeden plikach w `crm/`:
+**675 testów** `APITestCase` w dwudziestu jeden plikach w `crm/`:
 
 | Plik | Co sprawdza |
 |---|---|
-| `tests.py` | JWT i role (401/403), widoczność klientów, walidację, wyszukiwanie, `leads/next` (404/409), skutki rozmów, cykl życia, endpointy managera, statystyki, ranking, plan dnia, `.ics`, import i eksport Excela |
+| `tests.py` | JWT i role (401/403), dodatkowe dane w tokenie, widoczność klientów i rozmów (`Q`), filtry zakresowe, walidację, wyszukiwanie, `leads/next` (404/409), skutki rozmów, cykl życia, endpointy managera, statystyki, ranking, plan dnia, `.ics`, import i eksport Excela |
 | `test_users.py` | zarządzanie kontami, hasła tymczasowe, dezaktywacja, zasady bezpieczeństwa |
 | `test_frontend.py` | strony `/crm/`, menu wg roli, zdjęcia profilowe, wyniki, ustawienia osobiste |
 | `test_retry.py` | zasady zespołu i automatyczne ponowne próby (pory dnia, godziny pracy, limity) |
-| `test_work.py` | „Następny klient”, grupy, oferty, prowizja, dialer, minuty, obecność, „Solid info” |
+| `test_work.py` | „Następny klient”, grupy, oferty, prowizja, dialer, minuty, obecność, „Solid info”, zapytanie startowe `/api/work/boot/` |
 | `test_sales.py` | taryfy z cenami, zapis sprzedaży, walidacje, prowizja w statystykach i rankingu, usuwanie produktu |
-| `test_promos.py` | kilka promocji w jednej taryfie, wybór promocji w ofercie i sprzedaży, uzupełnianie z wzornika, lista kanałów TV |
+| `test_promos.py` | kilka promocji w jednej taryfie, wybór promocji w ofercie i sprzedaży, uzupełnianie z wzornika, wzornik ofert 11.7 (prędkość kolejnych numerów, M100 z promocją i bez), lista kanałów TV |
 | `test_sms.py` | SMS-y z przypomnieniem: kiedy powstają, godziny, limity, próbny SMS, potwierdzenie z telefonu |
 | `test_recordings.py` | nagrywanie rozmów: ustawienia, łączenie z Dyskiem Google (udawany Google), wysyłka z telefonu, foldery, odsłuch, kasowanie starych, strona prywatności |
 | `test_ceidg.py` | import baz z CEIDG (układ kolumn, poprawki dat), bazy agenta, „Pomiń firmę”, stałe informacje o kliencie |
