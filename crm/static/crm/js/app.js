@@ -27,7 +27,7 @@ const CRM = (() => {
   };
 
   function logout() {
-    ["crm_access", "crm_refresh", "crm_user", "crm_plan_badge"].forEach(store.del);
+    ["crm_access", "crm_refresh", "crm_user", "crm_plan_badge", "crm_plan_badge2"].forEach(store.del);
     location.href = LOGIN_URL;
   }
 
