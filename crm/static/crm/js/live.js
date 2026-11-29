@@ -164,7 +164,7 @@ CRM.initPhone = function initPhone() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   document.addEventListener("crm:view", () => { if (last) { paintRing(last.ringing); paintCards(last); } });
   CRM.refreshPhone = poll;
-  poll();
+  CRM.afterReveal(poll);   // karta „Dzwoni…” po pokazaniu strony – środek strony na nią nie czeka
 
   /* ---------- „Na mój telefon”: tekst albo plik SMS-em na prywatny numer ---------- */
   const dlg = document.getElementById("self-dialog");

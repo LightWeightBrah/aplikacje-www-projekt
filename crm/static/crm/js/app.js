@@ -47,10 +47,19 @@ const CRM = (() => {
      zapytania wysłane przy otwarciu strony – wtedy pokazuje się od razu cała. */
   const docEl = document.documentElement;
   let pending = 0, revealed = !docEl.classList.contains("crm-loading"), settleTimer = null;
+  const later = [];
   function reveal() {
     if (revealed) return;
     revealed = true;
     docEl.classList.remove("crm-loading", "crm-loading-slow");
+    try { performance.mark("crm-reveal"); } catch { /* stara przeglądarka */ }   // ile trwało otwarcie strony (pomiar)
+    later.splice(0).forEach((fn) => setTimeout(fn, 0));
+  }
+  /* Zapytania, od których nie zależy środek strony (licznik przypomnień, karta „Dzwoni…”, stan telefonu,
+     odświeżenie danych konta), ruszają dopiero po pokazaniu strony. Na hostingu z jednym procesem
+     serwera zapytania stoją w kolejce – tak środek strony nie czeka na nie i zakładki otwierają się szybciej. */
+  function afterReveal(fn) {
+    if (revealed) fn(); else later.push(fn);
   }
   function settle() {
     if (revealed) return;
@@ -424,8 +433,9 @@ const CRM = (() => {
     paintAvatars(user);
     initAvatar(user);
     const password = initPassword(user);
-    /* Manager mógł zmienić uprawnienia od logowania, więc odświeżamy je z /api/me/. */
-    api("/api/me/").then((r) => (r.ok ? r.json() : null)).then((me) => {
+    /* Manager mógł zmienić uprawnienia od logowania, więc odświeżamy je z /api/me/ (po pokazaniu strony –
+       do tego czasu pasek ma dane zapamiętane w przeglądarce). */
+    afterReveal(() => api("/api/me/").then((r) => (r.ok ? r.json() : null)).then((me) => {
       if (!me || me.role === "none") return;
       if (me.role !== user.role) {  // manager zmienił rolę w trakcie sesji
         store.set("crm_user", JSON.stringify({ ...user, ...me }));
@@ -437,7 +447,7 @@ const CRM = (() => {
       store.set("crm_user", JSON.stringify(fresh));
       applyTeamAccess(me);
       paintAvatars(fresh);
-    }).catch(() => { /* zostaje zapamiętana wartość */ });
+    }).catch(() => { /* zostaje zapamiętana wartość */ }));
   }
 
   /* Menu „Zarządzanie ▾” (manager): rozwija się po kliknięciu, zwija po kliknięciu obok */
@@ -730,5 +740,5 @@ const CRM = (() => {
     return m ? `${h} h ${m} min` : `${h} h`;
   }
 
-  return { initLogin, initActivate, initShell, initDashboard, resizeToSquare, api, esc, STATUS, $, currentUser, talk, scroller, scrollTop };
+  return { initLogin, initActivate, initShell, initDashboard, resizeToSquare, api, esc, STATUS, $, currentUser, talk, scroller, scrollTop, afterReveal };
 })();

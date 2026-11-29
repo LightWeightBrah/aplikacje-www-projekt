@@ -512,7 +512,7 @@ CRM.initReminders = function initReminders() {
   if (sample) sample.addEventListener("click", () => { dlg.close(); showSample(); });
   wireSettings();
   paintBrowserButton();
-  poll();
+  CRM.afterReveal(poll);   // licznik zostaje zapamiętany z poprzedniej strony, środek strony nie czeka
   setInterval(poll, POLL_MS);
   setInterval(evaluate, 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });

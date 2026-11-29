@@ -1810,7 +1810,8 @@
   setInterval(() => { if (!document.hidden) loadSideData(); }, 120000);
   (async () => {
     // wszystko naraz (nie w dwóch turach po kolei) – ekran otwiera się szybciej
-    const lists = Promise.all([loadLeads(), loadSummary(), loadDialer(), loadSideData(), loadHistory()]);
+    const lists = Promise.all([loadLeads(), loadSummary(), loadSideData(), loadHistory()]);
+    CRM.afterReveal(loadDialer);   // stan telefonu na dolnym pasku – po pokazaniu strony
     const [pr, cf, rl] = await Promise.all([api("/api/products/?is_active=true&page_size=500").catch(() => null), api("/api/offer-config/").catch(() => null), api("/api/settings/").catch(() => null)]);
     try { if (rl && rl.ok) { const d = await rl.json(); if (d.work_days) workDays = new Set([...d.work_days].map(Number));
       reqSkip = !!d.require_skip_reason; reqRefuse = !!d.require_refuse_reason;
